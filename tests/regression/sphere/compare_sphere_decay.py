@@ -12,6 +12,7 @@ from pathlib import Path
 # Import the comparison template
 sys.path.append(str(Path(__file__).parent.parent / "utilities"))
 from compare_template import run_comparison
+from sampled_history import HistoryGrid
 
 if __name__ == '__main__':
     """Main comparison function for sphere decay test."""
@@ -46,7 +47,7 @@ if __name__ == '__main__':
     n1, n2, passed = run_comparison(
         ref_file, results_file, test_name, y_label, 
         executable_patterns, pass_criteria,
-        status_name="sphere_decay"
+        status_name="sphere_decay", grid=HistoryGrid(0.015, 2, 2667, 6667)
     )
     
-    sys.exit(0 if passed else 1) 
+    sys.exit(0 if passed else 1)

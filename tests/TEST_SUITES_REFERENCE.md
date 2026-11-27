@@ -25,7 +25,7 @@ Regression has **no** CTest report target; benchmarks already rerun the benchmar
 
 ```bash
 # Core regression only (CI gate):
-ctest -L regression -LE "verification|comparison|benchmark"
+ctest --no-tests=error -L '^regression$'
 
 # Regression report is not a CTest target; after tests:
 #   .\scripts\windows\run_regression_tests.ps1
@@ -40,21 +40,23 @@ ctest -L benchmark
 
 Fast regression tests against frozen SEA-Stack reference baselines (`ss_ref_*.txt`). Must complete in minutes. (Historically aligned with the predecessor HydroChrono project; current references are SEA-Stack-owned.)
 
-**CTest identity:** `test_regression_<family>_<case_id>` for the simulation step and `..._<case_id>_reference` for the Python comparison. **CMake targets** remain `test_<legacy_name>` (e.g. `test_sphere_decay`). Regular-wave per-condition jobs use `test_regression_<family>_reg_waves_c<N>` / `..._reference`. Full-period sweeps: `test_regression_<family>_reg_waves_full` under the regression label; the verification suite uses `test_verification_<case>_regression_data` (same executable) so `ctest -L verification` does not pull in regression-labeled tests as CTest fixture prerequisites.
+For sampled histories the comparison checks the requested short or long grid before computing RMS and maximum absolute differences in the channel's units. Long histories are checked for coverage and finite values to the last requested sample; displacement or rotation errors are evaluated only over the frozen reference window. The core text-history comparisons require NumPy; missing Matplotlib omits figures but does not skip the numerical checks.
+
+**CTest identity:** `test_regression_<family>_<case_id>` for the simulation step and `..._<case_id>_reference` for the Python comparison. **CMake targets** remain `test_<legacy_name>` (e.g. `test_sphere_decay`). Regular-wave regression uses `test_regression_<family>_reg_waves_c<N>` / `..._reference`. For a full RAO sweep select `test_verification_<case>_regression_data` and its verification step. Each sweep writes its histories under `results/tests/verification/<case>/histories/`, separate from core regression outputs.
 
 | Case | Model | CMake target | CTest run | Notes |
 |------|-------|--------------|-----------|-------|
 | `sphere_decay` | sphere | `test_sphere_decay` | `test_regression_sphere_decay` | Heave decay (convolution) |
 | `sphere_decay_ss` | sphere | `test_sphere_decay_ss` | `test_regression_sphere_decay_ss` | Heave decay (state-space) |
-| `sphere_reg_waves` | sphere | `test_sphere_reg_waves` | `test_regression_sphere_reg_waves` (+ per-`cN`) | Regular waves (2 core conditions when subset ON) |
+| `sphere_reg_waves` | sphere | `test_sphere_reg_waves` | `test_regression_sphere_reg_waves_c<N>` | Regular waves (2 core conditions when subset ON) |
 | `sphere_irreg_waves` | sphere | `test_sphere_irreg_waves` | `test_regression_sphere_irreg_waves` | Irregular waves (spectrum) |
 | `sphere_irreg_waves_ss` | sphere | `test_sphere_irreg_waves_ss` | `test_regression_sphere_irreg_waves_ss` | Irregular waves (state-space) |
-| `sphere_irreg_waves_eta` | sphere | `test_sphere_irreg_waves_eta` | `test_regression_sphere_irreg_waves_eta` | DFT reconstruction; see [ETA import notes](regression/sphere/ETA_IMPORT.md) |
+| `sphere_irreg_waves_eta` | sphere | `test_sphere_irreg_waves_eta` | `test_regression_sphere_irreg_waves_eta` | Imported-wave heave repeatability; see [ETA import notes](regression/sphere/ETA_IMPORT.md) |
 | `sphere_irreg_waves_eta_consistency` | sphere | `test_sphere_irreg_waves_eta_consistency` | `test_regression_sphere_irreg_waves_eta_consistency` | Consistency label |
 | `f3of_decay_c1` / `c2` / `c3` | f3of | `test_f3of_decay_c*` | `test_regression_f3of_decay_c*` | Decay tests |
 | `oswec_decay` | oswec | `test_oswec_decay` | `test_regression_oswec_decay` | Pitch decay (convolution) |
 | `oswec_decay_ss` | oswec | `test_oswec_decay_ss` | `test_regression_oswec_decay_ss` | Pitch decay (state-space) |
-| `oswec_reg_waves` | oswec | `test_oswec_reg_waves` | `test_regression_oswec_reg_waves` (+ per-`cN`) | Full sweep in verification |
+| `oswec_reg_waves` | oswec | `test_oswec_reg_waves` | `test_regression_oswec_reg_waves_c<N>` | Full sweep in verification |
 | `oswec_irreg_waves` | oswec | `test_oswec_irreg_waves` | `test_regression_oswec_irreg_waves` | Irregular waves |
 | `oswec_irreg_waves_ss` | oswec | `test_oswec_irreg_waves_ss` | `test_regression_oswec_irreg_waves_ss` | Irregular waves (state-space) |
 | `rm3_decay` | rm3 | `test_rm3_decay` | `test_regression_rm3_decay` | Multi-body decay |

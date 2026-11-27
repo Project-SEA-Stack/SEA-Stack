@@ -12,6 +12,7 @@ from pathlib import Path
 # Add the utilities directory to the path to import the comparison template
 sys.path.append(str(Path(__file__).parent.parent / "utilities"))
 from compare_template import run_comparison
+from sampled_history import HistoryGrid
 
 
 def main():
@@ -44,7 +45,7 @@ def main():
             y_label="Heave (m)",
             executable_patterns=["sphere_irreg_waves_test"],
             pass_criteria=(1e-4, 0.02),
-            status_name="sphere_irreg_waves"
+            status_name="sphere_irreg_waves", grid=HistoryGrid(0.015, 2, 40001, 80000)
         )
 
         if passed:

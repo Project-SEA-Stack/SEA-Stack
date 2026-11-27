@@ -701,10 +701,11 @@ def build_error_metrics_panel(fig, metrics_dict):
     linf = metrics_dict.get('linf_norm', metrics_dict.get('linf', 0.0))
     max_err = metrics_dict.get('max_error', metrics_dict.get('max', 0.0))
     mean_err = metrics_dict.get('mean_error', metrics_dict.get('mean', 0.0))
+    average = f"RMS: {metrics_dict['rms']:.2e}" if 'rms' in metrics_dict else f"L₂ Norm: {l2:.2e}"
     
     content = (
         f"Error Metrics\n\n"
-        f"L₂ Norm: {l2:.2e}\n"
+        f"{average}\n"
         f"L∞ Norm: {linf:.2e}\n"
         f"Max Error: {max_err:.2e}\n"
         f"Mean Error: {mean_err:.2e}"

@@ -92,7 +92,7 @@ def main():
             continue
 
         wave_amp, omega = parse_result_header(result_file)
-        if wave_amp is None or omega is None:
+        if not all(x is not None and np.isfinite(x) and x > 0 for x in (wave_amp, omega)):
             print(f"  Condition {n}: could not parse header, skipping")
             continue
 
@@ -107,10 +107,11 @@ def main():
         print(f"  Condition {n}: T={2*np.pi/omega:.1f}s, "
               f"RAO={result['rao_amplitude']:.4f}, phase={np.degrees(result['rao_phase']):.1f}deg [{stat}]")
 
-    if found_conditions == 0:
-        print("ERROR: No result files found")
+    if found_conditions != N_CONDITIONS:
+        note = f"Expected {N_CONDITIONS} wave conditions, found {found_conditions}"
+        print(f"ERROR: {note}")
         write_status_file(str(verification_output_dir), "sphere_rao_sweep", "FAIL",
-                          note="No result files found")
+                          note=note)
         sys.exit(1)
 
     sim_omega = np.array(sim_omegas)
@@ -135,16 +136,12 @@ def main():
         sort_r = np.argsort(omega_ref)
         ref_sources[dirname.name] = (omega_ref[sort_r], amp_ref[sort_r], None)
 
-    if PRIMARY_REF not in ref_sources:
-        print(f"WARNING: primary reference '{PRIMARY_REF}' not found in {normalized_dir}")
-        primary_key = next(iter(ref_sources)) if ref_sources else None
-    else:
-        primary_key = PRIMARY_REF
-
-    if primary_key is None:
-        print("ERROR: No reference data found")
+    primary_key = PRIMARY_REF
+    if primary_key not in ref_sources:
+        note = f"Missing primary reference: {primary_key}"
+        print(f"ERROR: {note}")
         write_status_file(str(verification_output_dir), "sphere_rao_sweep", "FAIL",
-                          note="No reference data")
+                          note=note)
         sys.exit(1)
 
     ref_omega, ref_amp, _ = ref_sources[primary_key]

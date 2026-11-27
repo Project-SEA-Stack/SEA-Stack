@@ -18,22 +18,19 @@ import os
 from pathlib import Path
 from datetime import datetime
 import platform
+import tempfile
 
-# CTest maps this exit code to "Skipped" when SKIP_RETURN_CODE is set on the test (CMake).
-SKIP_EXIT_CODE = 77
-
-# Check for required packages
 try:
     import numpy as np
 except ImportError:
-    print("Error: numpy is required but not installed. Please install it with: pip install numpy")
-    sys.exit(SKIP_EXIT_CODE)
+    sys.exit("Regression comparison requires NumPy in the configured Python interpreter.")
+
+from sampled_history import channel_errors, load_pair
 
 try:
     import matplotlib.pyplot as plt
 except ImportError:
-    print("Error: matplotlib is required but not installed. Please install it with: pip install matplotlib")
-    sys.exit(SKIP_EXIT_CODE)
+    plt = None
 
 # Import shared plotting helpers
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "utilities"))
@@ -108,7 +105,7 @@ def create_comparison_plot(ref_data, test_data, test_name, output_dir,
                           ref_file_path=None, test_file_path=None, executable_path=None,
                           y_label="Value", executable_patterns=None,
                           extra_sources=None, output_suffix='comparison',
-                          ref_label='Reference', sim_label='SEA-Stack'):
+                          ref_label='Reference', sim_label='SEA-Stack', rms=None):
     """
     Create comparison plot between reference and test data.
     
@@ -141,6 +138,9 @@ def create_comparison_plot(ref_data, test_data, test_name, output_dir,
     
     # Calculate error metrics using shared helper
     n1, n2, max_error, mean_error = compute_error_metrics(ref_data, test_data)
+    if plt is None:
+        print("Matplotlib unavailable; omitting figure.")
+        return n1, n2
     
     # Prepare for plotting (interpolate to common grid for error plot)
     nval = test_data.shape[0]
@@ -211,6 +211,8 @@ def create_comparison_plot(ref_data, test_data, test_name, output_dir,
         'max_error': max_error,
         'mean_error': mean_error
     }
+    if rms is not None:
+        metrics_dict['rms'] = rms
     build_error_metrics_panel(fig, metrics_dict)
     
     units = extract_units_from_label(y_label)
@@ -223,6 +225,7 @@ def create_comparison_plot(ref_data, test_data, test_name, output_dir,
     plot_filename = os.path.join(output_dir, f'{safe_test_name}_{output_suffix}.png')
     plt.savefig(plot_filename, dpi=FIGURE_DPI, bbox_inches='tight', facecolor='white', edgecolor='none')
     print(f"Plot saved: {plot_filename}")
+    plt.close(fig)
     
     return n1, n2
 
@@ -255,15 +258,18 @@ def write_status_file(output_dir, test_name, status, metrics=None, note=None):
     if note:
         payload["note"] = note
     
+    f = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=status_dir, delete=False)
+    temp_path = Path(f.name)
     try:
-        with open(status_file, 'w', encoding='utf-8') as f:
+        with f:
             json.dump(payload, f, indent=2)
-    except Exception as e:
-        print(f"Warning: could not write status file {status_file}: {e}")
+        temp_path.replace(status_file)
+    finally:
+        temp_path.unlink(missing_ok=True)
 
 
-def run_comparison(ref_file, test_file, test_name=None, y_label="Value", 
-                  executable_patterns=None, pass_criteria=None, status_name=None):
+def run_comparison(ref_file, test_file, test_name=None, y_label="Value",
+                   executable_patterns=None, pass_criteria=None, status_name=None, grid=None, note=None):
     """
     Run a complete comparison between reference and test data
     
@@ -273,36 +279,28 @@ def run_comparison(ref_file, test_file, test_name=None, y_label="Value",
         test_name: Name of the test (defaults to test file stem)
         y_label: Label for y-axis
         executable_patterns: List of patterns to search for executable
-        pass_criteria: Tuple of (l2_threshold, linf_threshold) for pass/fail
+        pass_criteria: Historical (L2 / sample count, maximum absolute error) limits.
+            On a declared grid the first limit is converted to RMS using the fixed
+            reference count. Both errors then have the units of the channel.
         status_name: Canonical name for the status file (e.g. "sphere_decay").
                      If None, derived from test_name.
     
     Returns:
-        Tuple of (l2_norm, linf_norm)
+        With acceptance criteria, (RMS or legacy L2 / sample count, maximum
+        absolute error, passed). Without criteria, return the two legacy metrics.
     """
     print(f"Comparing: {ref_file} vs {test_file}")
 
     # Load data with error handling
     try:
-        # Try to detect the number of header lines by looking for the first numeric line
-        def find_data_start(filename):
-            with open(filename, 'r') as f:
-                for i, line in enumerate(f):
-                    # Check if line contains numeric data (time value)
-                    try:
-                        float(line.split()[0])
-                        return i
-                    except (ValueError, IndexError):
-                        continue
-            return 0  # Default to 0 if no numeric line found
-        
-        ref_skiprows = find_data_start(ref_file)
-        test_skiprows = find_data_start(test_file)
-        
-        refData = np.loadtxt(ref_file, skiprows=ref_skiprows)
-        testData = np.loadtxt(test_file, skiprows=test_skiprows)
+        refData, testData = load_pair(ref_file, test_file)
+        run_samples = len(testData)
+        if grid is not None:
+            testData = grid.reference_window(refData, testData)
     except (OSError, IOError, ValueError) as e:
         print(f"Error loading data files: {e}")
+        if status_name:
+            write_status_file(Path(test_file).parent, status_name, "FAIL", note=str(e))
         sys.exit(1)
     
     # Validate data
@@ -338,6 +336,9 @@ def run_comparison(ref_file, test_file, test_name=None, y_label="Value",
         except Exception:
             return str(path)
     
+    rms = None
+    if grid is not None:
+        rms, maximum = channel_errors(refData[:, 1], testData[:, 1])
     try:
         n1, n2 = create_comparison_plot(
             refData, testData, test_name, plots_dir, 
@@ -345,7 +346,7 @@ def run_comparison(ref_file, test_file, test_name=None, y_label="Value",
             test_file_path=rel_to_root(test_file),
             executable_path=rel_to_root(str(executable_path)) if executable_path else None,
             y_label=y_label,
-            executable_patterns=executable_patterns
+            executable_patterns=executable_patterns, rms=rms
         )
     except Exception as e:
         print(f"Error creating comparison plot: {e}")
@@ -354,6 +355,16 @@ def run_comparison(ref_file, test_file, test_name=None, y_label="Value",
     # Check pass/fail criteria if provided
     if pass_criteria:
         l2_threshold, linf_threshold = pass_criteria
+        if grid is not None:
+            rms_limit = l2_threshold * np.sqrt(grid.short_samples)
+            metrics = {"rms": rms, "max_abs": maximum, "units": extract_units_from_label(y_label),
+                       "rms_limit": rms_limit, "max_limit": linf_threshold,
+                       "run_samples": run_samples, "compared_samples": grid.short_samples}
+            passed = bool(rms <= rms_limit and maximum <= linf_threshold)
+            status = "PASS" if passed else "FAIL"
+            write_status_file(test_file_path.parent, status_name, status, metrics, note)
+            print(f"{status}: RMS {rms:.6g}, maximum {maximum:.6g} {metrics['units']}")
+            return rms, maximum, passed
         metrics = {"l2_norm": n1, "linf_norm": n2}
         sname = status_name if status_name else test_name.lower().replace(' ', '_').replace('-', '_')
         if (n1 > l2_threshold or n2 > linf_threshold):
@@ -556,4 +567,4 @@ if __name__ == '__main__':
     print("Template usage examples:")
     print("1. Single column: python compare_template.py <ref_file> <test_file>")
     print("2. Multi-column: Create a compare.py script using the example above")
-    print("3. See the sphere/ and f3of/ directories for working examples") 
+    print("3. See the sphere/ and f3of/ directories for working examples")

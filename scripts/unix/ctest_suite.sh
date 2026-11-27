@@ -46,8 +46,8 @@ Options:
   -h, --help           This help
 
 Run from any directory; paths are resolved from the repository root.
-Python-backed reference/compare steps (not the whole C++ regression suite) need numpy
-and matplotlib for the CMake Python3 interpreter; see:
+Core text-history comparisons require NumPy. Install Matplotlib for figures and
+the full reporting and verification workflows in the CMake Python3 interpreter; see:
   tests/regression/run_seastack/requirements.txt
 EOF
 }
@@ -147,9 +147,9 @@ seastack_probe_python_deps() {
     echo "Note: --no-python - omitting Python-backed reference/analysis CTest labels and report scripts." >&2
   elif [[ "${HAVE_PY_DEPS}" -eq 0 ]]; then
     echo "----------------------------------------------------------------------" >&2
-    echo "SEA-Stack: Python-backed reference/analysis steps need numpy and matplotlib." >&2
+    echo "SEA-Stack: the full plotting and reporting stack is unavailable." >&2
     echo "Interpreter: ${PYTHON_FOR_TESTS} (from CMake Python3_EXECUTABLE or python3)." >&2
-    echo "C++ regression execute tests still run; reference/compare CTest steps will Skip until:" >&2
+    echo "Core text-history checks still run with NumPy alone; missing NumPy fails those checks." >&2
     echo "  ${PYTHON_FOR_TESTS} -m pip install -r tests/regression/run_seastack/requirements.txt" >&2
     echo "Or skip those steps:  ./scripts/unix/ctest_suite.sh ${SUITE} --no-python" >&2
     echo "----------------------------------------------------------------------" >&2
@@ -185,15 +185,15 @@ case "${SUITE}" in
     set +e
     if [[ -n "${FILTER}" ]]; then
       if [[ "${NO_PYTHON}" -eq 1 ]]; then
-        inv_ctest -L regression -R "^test_regression_${FILTER}_" -LE reference -j "${WORKERS}"
+        inv_ctest --no-tests=error -L '^regression$' -R "^test_regression_${FILTER}_" -LE reference -j "${WORKERS}"
       else
-        inv_ctest -L regression -R "^test_regression_${FILTER}_" -j "${WORKERS}"
+        inv_ctest --no-tests=error -L '^regression$' -R "^test_regression_${FILTER}_" -j "${WORKERS}"
       fi
     else
       if [[ "${NO_PYTHON}" -eq 1 ]]; then
-        inv_ctest -L regression -LE reference -j "${WORKERS}"
+        inv_ctest --no-tests=error -L '^regression$' -LE reference -j "${WORKERS}"
       else
-        inv_ctest -L regression -j "${WORKERS}"
+        inv_ctest --no-tests=error -L '^regression$' -j "${WORKERS}"
       fi
     fi
     ctest_exit=$?
@@ -214,6 +214,7 @@ case "${SUITE}" in
       rep_py="${REPO_ROOT}/tests/regression/utilities/generate_regression_report.py"
       rep_args=("${PYTHON_FOR_TESTS}" "${rep_py}" --build-dir "${BUILD_DIR}" --config "${BUILD_TYPE}")
       [[ "${RECOMPARE}" -eq 1 ]] && rep_args+=(--recompare)
+      [[ -n "${FILTER}" ]] && rep_args+=(--filter "${FILTER}")
       [[ "${VERBOSE}" -eq 0 ]] && rep_args+=(--quiet)
       if pandoc_wants_pdf; then
         echo "   pandoc found -- requesting PDF" >&2
@@ -221,7 +222,11 @@ case "${SUITE}" in
       elif [[ "${NO_PDF}" -eq 0 ]]; then
         echo "   pandoc not on PATH -- Markdown only" >&2
       fi
-      (cd "${REPO_ROOT}" && "${rep_args[@]}")
+      (
+        cd "${REPO_ROOT}" || exit 1
+        if [[ "${LONG}" -eq 1 ]]; then export SEASTACK_LONG_TESTS=1; fi
+        "${rep_args[@]}"
+      ) || { report_exit=$?; [[ "${ctest_exit}" -ne 0 ]] || ctest_exit="${report_exit}"; }
     fi
     exit "${ctest_exit}"
     ;;

@@ -13,7 +13,8 @@ from pathlib import Path
 
 # Add the utilities directory to the path to import the comparison template
 sys.path.append(str(Path(__file__).parent.parent / "utilities"))
-from compare_template import run_comparison, run_multi_column_comparison
+from compare_template import run_comparison
+from sampled_history import HistoryGrid
 
 def main():
     """Main comparison function for OSWEC regular waves test."""
@@ -58,15 +59,7 @@ def main():
             print(f"Error: Result file not found: {result_files[0]}")
             sys.exit(1)
     else:
-        # Multi-condition mode: find all result files
-        result_files = list(results_dir.glob("results_oswec_reg_waves_*.txt"))
-        # Filter out duration files
-        result_files = [f for f in result_files if "_duration" not in f.stem]
-        result_files.sort(key=lambda x: int(x.stem.split('_')[-1]))
-        
-        if not result_files:
-            print(f"Error: No result files found in {results_dir}")
-            sys.exit(1)
+        result_files = [results_dir / f"results_oswec_reg_waves_{n}.txt" for n in range(1, 17)]
     
     print(f"Found {len(result_files)} result file(s) in {results_dir}")
     
@@ -79,8 +72,7 @@ def main():
         ref_file = ref_dir / f"ss_ref_oswec_reg_waves_{wave_num}.txt"
         
         if not ref_file.exists():
-            print(f"Warning: Reference file {ref_file} not found, skipping wave {wave_num}")
-            continue
+            sys.exit(f"Required reference not found: {ref_file}")
         
         print(f"\nComparing wave condition {wave_num}...")
         print(f"  Reference: {ref_file}")
@@ -95,7 +87,7 @@ def main():
                 y_label="Pitch (radians)",
                 executable_patterns=["test_oswec_reg_waves"],
                 pass_criteria=(1e-4, 0.02),
-                status_name=f"oswec_reg_waves_wave_{wave_num}"
+                status_name=f"oswec_reg_waves_wave_{wave_num}", grid=HistoryGrid(0.03, 2, 33333, 33333)
             )
             
             if not passed:

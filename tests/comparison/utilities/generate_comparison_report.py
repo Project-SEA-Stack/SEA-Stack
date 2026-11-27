@@ -146,8 +146,12 @@ def generate_report(build_dir, output_dir, html_styling=False, config=None):
         outcome_line = (
             "**Failed** — one or more method comparisons exceeded failure thresholds."
         )
-    else:
+    elif set(all_statuses) == {"PASS"}:
         outcome_line = "**Passed** — all comparisons completed successfully."
+    else:
+        outcome_line = ", ".join(
+            f"{all_statuses.count(status)} {status}" for status in sorted(set(all_statuses))
+        )
 
     content = []
 

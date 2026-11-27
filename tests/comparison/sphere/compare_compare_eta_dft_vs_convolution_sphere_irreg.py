@@ -145,9 +145,8 @@ def main():
 
     # ── Status (non-gating) ──────────────────────────────────────────
     any_warn = eta_warn or decay_warn or heave_warn
-    status = "WARN" if any_warn else None
     write_comparison_status(str(output_dir), TEST_NAME, all_metrics,
-                            passed=status)
+                            warning=any_warn)
 
     print(f"\n=== {TEST_NAME}: {'WARN' if any_warn else 'INFO'} ===")
 

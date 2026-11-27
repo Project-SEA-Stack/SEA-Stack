@@ -1,6 +1,6 @@
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 
-# Matches tests/regression/utilities/compare_template.py SKIP_EXIT_CODE; CTest reports Skipped.
+# Optional Python checks can report unavailable dependencies as skipped.
 set(SEASTACK_SKIP_MISSING_PYTHON_DEPS 77)
 
 # ---------------------------------------------------------------------------
@@ -173,3 +173,5 @@ else()
         ENVIRONMENT "PATH=${Python3_ROOT_DIR};SEASTACK_BUILD_DIR=${CMAKE_BINARY_DIR}"
     )
 endif()
+
+seastack_set_suite_timeout(1200)

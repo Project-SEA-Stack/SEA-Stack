@@ -147,7 +147,7 @@ Or invoke CTest directly yourself:
 
 ```powershell
 cd build
-ctest --test-dir . -C Release -L regression
+ctest --test-dir . -C Release --no-tests=error -L '^regression$'
 ```
 
 ### Optional: Pandoc and LaTeX for reports

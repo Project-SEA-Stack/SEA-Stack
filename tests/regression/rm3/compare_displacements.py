@@ -1,0 +1,57 @@
+"""RM3 displacement histories: full-run coverage and frozen-reference comparison."""
+
+import argparse
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "utilities"))
+from compare_template import create_comparison_plot, format_path, write_status_file
+from sampled_history import HistoryGrid, channel_errors
+import numpy as np
+
+
+def read_history(path, channels):
+    with path.open() as stream:
+        # Field widths in the text exporter do not guarantee whitespace between labels.
+        header = "".join(stream.readline().split())
+        expected = "".join(("Time (s)" + "".join(channels)).split())
+        if header != expected:
+            raise ValueError(f"{path}: expected time followed by {', '.join(channels)}")
+        return np.loadtxt(stream, ndmin=2)
+
+
+def compare(case, title, channels, long_samples):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("reference", type=Path)
+    parser.add_argument("result", type=Path)
+    args = parser.parse_args()
+    reference_samples = 4000  # Published RM3 displacement references: 0.01–40.00 s.
+    grid = HistoryGrid(0.01, len(channels) + 1, reference_samples, long_samples)
+    metrics = {}
+    try:
+        reference = read_history(args.reference, channels)
+        result = read_history(args.result, channels)
+        compared = grid.reference_window(reference, result)
+        rms, maximum = channel_errors(reference[:, 1:], compared[:, 1:])
+        rms_limit = 1e-4 * np.sqrt(reference_samples)  # Equivalent fixed-grid legacy bound.
+        passed = bool(np.all(rms <= rms_limit) and np.all(maximum <= 0.02))
+        metrics = {"run_samples": len(result), "compared_samples": reference_samples,
+                   "last_compared_time_s": reference[-1, 0], "last_run_time_s": result[-1, 0],
+                   "rms_limit_m": rms_limit, "max_limit_m": 0.02}
+        for i, label in enumerate(channels):
+            name = label.split(" (")[0]
+            metrics[name] = {"rms_m": rms[i], "max_abs_m": maximum[i]}
+            print(f"{name}: RMS {rms[i]:.8g} m, maximum {maximum[i]:.8g} m")
+            create_comparison_plot(
+                reference[:, [0, i + 1]], compared[:, [0, i + 1]],
+                f"{title} - {name}", args.result.parent / "plots",
+                ref_file_path=format_path(str(args.reference)), test_file_path=format_path(str(args.result)),
+                y_label=label, rms=rms[i],
+            )
+        print(f"Run through {result[-1, 0]:g} s; reference comparison through {reference[-1, 0]:g} s.")
+    except (OSError, ValueError, FloatingPointError) as error:
+        print(error, file=sys.stderr)
+        write_status_file(args.result.parent, case, "FAIL", note=str(error))
+        return 1
+    write_status_file(args.result.parent, case, "PASS" if passed else "FAIL", metrics)
+    return 0 if passed else 1

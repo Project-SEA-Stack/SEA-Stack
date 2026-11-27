@@ -81,7 +81,7 @@ def main():
             continue
 
         wave_amp, omega = parse_result_header(result_file)
-        if wave_amp is None or omega is None:
+        if not all(x is not None and np.isfinite(x) and x > 0 for x in (wave_amp, omega)):
             print(f"  Condition {n}: could not parse header, skipping")
             continue
 
@@ -96,10 +96,11 @@ def main():
         print(f"  Condition {n}: T={2*np.pi/omega:.1f}s, "
               f"RAO={result['rao_amplitude']:.4f}, phase={np.degrees(result['rao_phase']):.1f}deg [{stat}]")
 
-    if found_conditions == 0:
-        print("ERROR: No result files found")
+    if found_conditions != N_CONDITIONS:
+        note = f"Expected {N_CONDITIONS} wave conditions, found {found_conditions}"
+        print(f"ERROR: {note}")
         write_status_file(str(verification_output_dir), "oswec_rao_sweep", "FAIL",
-                          note="No result files found")
+                          note=note)
         sys.exit(1)
 
     sim_omega = np.array(sim_omegas)

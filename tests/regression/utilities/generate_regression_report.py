@@ -189,6 +189,15 @@ def infer_config_from_output_dir(output_dir: Path):
     return None
 
 
+def summarize_statuses(statuses):
+    """Return the least favourable reported outcome; absence of evidence is not a pass."""
+    statuses = set(statuses)
+    for status in ("FAIL", "SKIPPED", "SKIP", "UNKNOWN", "NO DATA", "WARN", "INFO"):
+        if status in statuses:
+            return status
+    return "PASS" if statuses == {"PASS"} else "UNKNOWN"
+
+
 def get_test_results(categorized_plots, build_dir=None, quiet=False, config=None):
     """Get test results from status files (primary) or CTest logs (fallback).
     
@@ -215,6 +224,7 @@ def get_test_results(categorized_plots, build_dir=None, quiet=False, config=None
     # -----------------------------------------------------------------
     status_files = _read_status_files(build_dir, config=config)
     status_found = False
+    reported = {}
     
     for (model, status_name), payload in status_files.items():
         mapping = _classify_status_name(model, status_name)
@@ -223,11 +233,9 @@ def get_test_results(categorized_plots, build_dir=None, quiet=False, config=None
         m, test_type = mapping
         status = payload.get("status", "UNKNOWN")
         if m in test_results:
-            existing = test_results[m].get(test_type)
-            # Don't overwrite FAIL with PASS (any sub-test failure → FAIL)
-            if existing == 'FAIL':
-                continue
-            test_results[m][test_type] = status
+            statuses = reported.setdefault((m, test_type), set())
+            statuses.add(status)
+            test_results[m][test_type] = summarize_statuses(statuses)
             status_found = True
     
     if status_found and not quiet:
@@ -363,12 +371,7 @@ def generate_markdown_report(
         categorized_plots, build_dir=build_dir, quiet=quiet, config=config
     )
     all_statuses = [s for model in test_results.values() for s in model.values()]
-    if "FAIL" in all_statuses:
-        overall_status = "FAIL"
-    elif "WARN" in all_statuses:
-        overall_status = "WARN"
-    else:
-        overall_status = "PASS"
+    overall_status = summarize_statuses(all_statuses)
     
     # Start building the markdown content
     content = []
@@ -397,7 +400,7 @@ def generate_markdown_report(
     content.append("## Summary")
     content.append("")
     content.append(f"- **Cases included:** {n_cases}")
-    content.append(f"- **Outcome:** **{overall_status}**")
+    content.append(f"- **Outcome of reported cases:** **{overall_status}**")
     content.append("")
     if html_styling:
         content.append('</div>')
@@ -646,7 +649,7 @@ def convert_to_pdf(markdown_file, output_dir, quiet=False):
         ),
     )
 
-def rerun_comparisons(build_dir, config="Release", quiet=False):
+def rerun_comparisons(build_dir, config="Release", quiet=False, model=None):
     """Re-run CTest comparison tests to regenerate plot images.
     
     This ensures plots reflect the current reference data. Without this step,
@@ -665,11 +668,11 @@ def rerun_comparisons(build_dir, config="Release", quiet=False):
         "ctest",
         "--test-dir", str(build_path),
         "-C", config,
-        "-L", "regression",
+        "-L", "^regression$",
         "-LE", "report",
-        "-R", "_reference$",
+        "-R", f"^test_regression_{model}_.*_reference$" if model else "_reference$",
         "-FA", ".",
-        "--output-on-failure"
+        "--output-on-failure", "--no-tests=error"
     ]
     if quiet:
         cmd.append("-Q")
@@ -681,12 +684,14 @@ def rerun_comparisons(build_dir, config="Release", quiet=False):
         print("All comparison tests passed.")
     if not quiet:
         print()
+    return result.returncode
 
 
 def main():
     parser = argparse.ArgumentParser(description='Generate SEA-Stack regression test report')
     parser.add_argument('--output-dir', help='Output directory for reports (default: build/bin/tests/regression/report)')
     parser.add_argument('--build-dir', default='build', help='Build directory path')
+    parser.add_argument('--filter', help='Model family for --recompare (same selection as the suite runner)')
     parser.add_argument('--pdf', action='store_true', help='Generate PDF report (requires pandoc + LaTeX)')
     parser.add_argument('--html-styling', action='store_true', help='Include HTML styling in markdown')
     parser.add_argument('--recompare', action='store_true',
@@ -703,8 +708,9 @@ def main():
     args = parser.parse_args()
     
     # Re-run comparison tests if requested
+    recompare_exit = 0
     if args.recompare:
-        rerun_comparisons(args.build_dir, args.config, quiet=args.quiet)
+        recompare_exit = rerun_comparisons(args.build_dir, args.config, quiet=args.quiet, model=args.filter)
     
     if args.output_dir is None:
         output_dir = (
@@ -778,6 +784,8 @@ def main():
             print(f"Report available as clean markdown: {markdown_file}")
             print("Use --pdf flag to generate PDF (requires pandoc + LaTeX)")
     
+    if recompare_exit:
+        sys.exit(recompare_exit)
     # Propagate failures when requested (e.g. from CTest report entry)
     if args.exit_on_failure:
         all_statuses = [s for model in test_results.values()
@@ -791,4 +799,4 @@ def main():
             sys.exit(1)
 
 if __name__ == "__main__":
-    main() 
+    main()

@@ -1,6 +1,6 @@
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 
-# Matches tests/regression/utilities/compare_template.py SKIP_EXIT_CODE; CTest reports Skipped.
+# Optional integration tests can report unavailable dependencies as skipped.
 set(SEASTACK_SKIP_MISSING_PYTHON_DEPS 77)
 
 function(build_regression_test TEST_GROUP TEST_NAME MULTIPLE)
@@ -44,6 +44,11 @@ function(build_regression_test TEST_GROUP TEST_NAME MULTIPLE)
 
    target_link_libraries(${TEST_EXE} PRIVATE SEAStack::ChronoAdapter)
    target_compile_features(${TEST_EXE} PRIVATE ${SEASTACK_CXX_STANDARD})
+
+   # Regular-wave conditions have individual simulation and comparison fixtures below.
+   if(MULTIPLE)
+       return()
+   endif()
 
    add_test(
        NAME ${TEST_CTEST_NAME}
@@ -325,14 +330,10 @@ else()
     endforeach()
 endif()
 
-seastack_regression_case_id(sphere sphere_reg_waves_full RW_FULL_CASE)
-seastack_ctest_name(regression sphere "${RW_FULL_CASE}" RUN CTEST_SPHERE_REG_FULL)
-seastack_fixture_regression(sphere "${RW_FULL_CASE}" FIXTURE_SPHERE_REG_FULL)
-
 add_executable(test_sphere_reg_waves_full sphere/test_sphere_reg_waves.cpp)
 target_compile_definitions(test_sphere_reg_waves_full PRIVATE
     "REFERENCE_FILE_NAME=\"${SEASTACK_BUILD_DATA}/reference_data/sphere/ss_ref_sphere_reg_waves_1.txt\""
-    "RESULTS_DIR_NAME=\"regression/sphere\""
+    "RESULTS_DIR_NAME=\"verification/sphere_rao_sweep/histories\""
     "RESULTS_FILE_NAME=\"results_sphere_reg_waves\""
 )
 target_link_libraries(test_sphere_reg_waves_full PRIVATE SEAStack::ChronoAdapter)
@@ -340,24 +341,10 @@ target_compile_features(test_sphere_reg_waves_full PRIVATE ${SEASTACK_CXX_STANDA
 if(MSVC)
     set_target_properties(test_sphere_reg_waves_full PROPERTIES VS_DEBUGGER_WORKING_DIRECTORY "$<TARGET_FILE_DIR:test_sphere_reg_waves_full>")
 endif()
-add_test(NAME ${CTEST_SPHERE_REG_FULL} WORKING_DIRECTORY "$<TARGET_FILE_DIR:test_sphere_reg_waves_full>"
-    COMMAND $<TARGET_FILE:test_sphere_reg_waves_full> --no_gui --no_plot)
-# FIXTURES_SETUP for RAO inputs lives on verification-owned tests (see
-# build_rao_verification_test) so ctest -L verification does not pull in
-# this regression-labeled test as a fixture prerequisite.
-set_tests_properties(${CTEST_SPHERE_REG_FULL} PROPERTIES
-    LABELS "regression;sphere;execute;reg_waves_full"
-    ENVIRONMENT "SEASTACK_DATA_DIR=${SEASTACK_BUILD_DATA}"
-    COST 500)
-
-seastack_regression_case_id(oswec oswec_reg_waves_full OW_FULL_CASE)
-seastack_ctest_name(regression oswec "${OW_FULL_CASE}" RUN CTEST_OSWEC_REG_FULL)
-seastack_fixture_regression(oswec "${OW_FULL_CASE}" FIXTURE_OSWEC_REG_FULL)
-
 add_executable(test_oswec_reg_waves_full oswec/test_oswec_reg_waves.cpp)
 target_compile_definitions(test_oswec_reg_waves_full PRIVATE
     "REFERENCE_FILE_NAME=\"${SEASTACK_BUILD_DATA}/reference_data/oswec/ss_ref_oswec_reg_waves_1.txt\""
-    "RESULTS_DIR_NAME=\"regression/oswec\""
+    "RESULTS_DIR_NAME=\"verification/oswec_rao_sweep/histories\""
     "RESULTS_FILE_NAME=\"results_oswec_reg_waves\""
 )
 target_link_libraries(test_oswec_reg_waves_full PRIVATE SEAStack::ChronoAdapter)
@@ -365,12 +352,6 @@ target_compile_features(test_oswec_reg_waves_full PRIVATE ${SEASTACK_CXX_STANDAR
 if(MSVC)
     set_target_properties(test_oswec_reg_waves_full PROPERTIES VS_DEBUGGER_WORKING_DIRECTORY "$<TARGET_FILE_DIR:test_oswec_reg_waves_full>")
 endif()
-add_test(NAME ${CTEST_OSWEC_REG_FULL} WORKING_DIRECTORY "$<TARGET_FILE_DIR:test_oswec_reg_waves_full>"
-    COMMAND $<TARGET_FILE:test_oswec_reg_waves_full> --no_gui --no_plot)
-set_tests_properties(${CTEST_OSWEC_REG_FULL} PROPERTIES
-    LABELS "regression;oswec;execute;reg_waves_full"
-    ENVIRONMENT "SEASTACK_DATA_DIR=${SEASTACK_BUILD_DATA}"
-    COST 800)
 
 # Constant-coefficient radiation through the real run_seastack / RunSingleCase
 # funnel: on-grid success and off-grid configuration rejection before stepping.
@@ -537,3 +518,6 @@ if(TARGET run_seastack AND SEASTACK_ENABLE_CHRONO)
         endif()
     endif()
 endif()
+
+# Includes the long-duration mode. Timeouts detect hangs, not performance regressions.
+seastack_set_suite_timeout(1800)

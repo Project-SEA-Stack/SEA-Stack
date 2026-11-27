@@ -371,6 +371,10 @@ endif()
 # without MHKiT; exit code 77 = pytest not installed.
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_FOUND)
+    add_test(NAME test_sampled_history
+        COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/python/test_sampled_history.py")
+    set_tests_properties(test_sampled_history PROPERTIES LABELS "unit;chrono-free")
+    seastack_python_interpreter_dll_path(test_sampled_history)
     add_test(
         NAME test_demo_features_python
         COMMAND ${Python3_EXECUTABLE}
@@ -594,3 +598,5 @@ if(TARGET seastack_hydro_io AND TARGET seastack_chrono_adapter)
 else()
     message(STATUS "Skipping test_export_redesign (requires SEASTACK_ENABLE_HYDRO_IO + SEASTACK_ENABLE_CHRONO)")
 endif()
+
+seastack_set_suite_timeout(300)

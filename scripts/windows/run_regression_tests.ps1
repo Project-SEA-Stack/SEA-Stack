@@ -86,7 +86,8 @@ if ($j -eq 0) {
 
 $ctestArgs = @(
     "-C", $BuildType,
-    "-L", "regression",
+    "-L", "^regression$",
+    "--no-tests=error",
     "--test-dir", $BuildDir,
     "-j", $workers,
     "--output-on-failure"
@@ -127,6 +128,7 @@ try {
     )
     if ($Recompare) {
         $reportArgs += "--recompare"
+        if ($Filter) { $reportArgs += @("--filter", $Filter) }
     }
     if (-not $Verbose) {
         $reportArgs += "--quiet"
@@ -140,6 +142,7 @@ try {
     }
 
     python @reportArgs
+    $reportExit = $LASTEXITCODE
 
     $reportDir = Join-Path $buildPath "bin\$BuildType\results\tests\regression\report"
     $markdownReport = Join-Path $reportDir "regression_test_report.md"
@@ -152,7 +155,7 @@ try {
         Write-OK ("PDF:      " + (Resolve-Path $pdfReport).Path)
     }
 
-    # Exit with CTest's exit code so CI can detect failures
+    if ($ctestExit -eq 0) { exit $reportExit }
     exit $ctestExit
 
 } finally {

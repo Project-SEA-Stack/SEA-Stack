@@ -197,3 +197,5 @@ else()
         RESOURCE_LOCK "benchmark_exclusive"
     )
 endif()
+
+seastack_set_suite_timeout(3600)

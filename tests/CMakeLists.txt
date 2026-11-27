@@ -1,5 +1,15 @@
 include(${CMAKE_SOURCE_DIR}/cmake/SeaStackTestNaming.cmake)
 
+function(seastack_set_suite_timeout SECONDS)
+    get_property(suite_tests DIRECTORY PROPERTY TESTS)
+    foreach(test IN LISTS suite_tests)
+        get_property(has_timeout TEST ${test} PROPERTY TIMEOUT SET)
+        if(NOT has_timeout)
+            set_property(TEST ${test} PROPERTY TIMEOUT ${SECONDS})
+        endif()
+    endforeach()
+endfunction()
+
 add_subdirectory(unit)
 
 if(SEASTACK_ENABLE_CHRONO AND TARGET seastack_chrono_adapter AND SEASTACK_ENABLE_APPS)

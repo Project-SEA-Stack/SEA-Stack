@@ -96,7 +96,7 @@ def compute_phase_error(a, b, omega, time, skip_time=0.0):
     return phase_b - phase_a
 
 
-def write_comparison_status(output_dir, test_name, metrics, passed=None):
+def write_comparison_status(output_dir, test_name, metrics, passed=None, *, warning=False):
     """Write a .status.json for an internal comparison.
 
     Comparison tests are informational by default (no pass/fail) unless
@@ -107,9 +107,14 @@ def write_comparison_status(output_dir, test_name, metrics, passed=None):
 
     from datetime import datetime
 
+    if passed is None:
+        status = "WARN" if warning else "INFO"
+    else:
+        status = "PASS" if passed else "FAIL"
+
     payload = {
         "test_name": test_name,
-        "status": "PASS" if passed else ("FAIL" if passed is False else "INFO"),
+        "status": status,
         "timestamp": datetime.now().isoformat(),
         "metrics": metrics,
     }

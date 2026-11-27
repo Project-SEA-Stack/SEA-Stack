@@ -1,6 +1,6 @@
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 
-# Matches tests/regression/utilities/compare_template.py SKIP_EXIT_CODE; CTest reports Skipped.
+# Optional Python checks can report unavailable dependencies as skipped.
 set(SEASTACK_SKIP_MISSING_PYTHON_DEPS 77)
 
 # ---------------------------------------------------------------------------
@@ -111,9 +111,7 @@ function(build_rao_verification_test VER_GROUP VER_NAME REG_TEST_NAME REG_MODEL_
    seastack_regression_case_id("${REG_MODEL_DIR}" "${REG_TEST_NAME}" REG_CASE_ID)
    seastack_fixture_regression("${REG_MODEL_DIR}" "${REG_CASE_ID}" REG_FIXTURE)
 
-   # Verification-owned full-period sweep: same executable as regression *_full tests.
-   # FIXTURES_SETUP must live here (not on regression-labeled tests) so
-   # `ctest -L verification` does not auto-schedule regression tests as fixture deps.
+   # The full-period sweep owns its histories independently of core regression.
    set(TEST_CTEST_REG_DATA "test_verification_${VER_NAME}_regression_data")
    if(REG_MODEL_DIR STREQUAL "sphere")
        set(RAO_REG_DATA_COST 500)
@@ -133,8 +131,8 @@ function(build_rao_verification_test VER_GROUP VER_NAME REG_TEST_NAME REG_MODEL_
    set(COMPARE_SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/${VER_GROUP}/compare_${VER_NAME}.py)
 
    set(FILE_REF_DIR ${SEASTACK_BUILD_DATA}/verification/${VER_GROUP}/normalized)
-   set(REG_INPUT_DIR $<TARGET_FILE_DIR:test_${REG_TEST_NAME}>/results/tests/regression/${REG_MODEL_DIR})
    set(VER_OUTPUT_DIR $<TARGET_FILE_DIR:test_${REG_TEST_NAME}>/results/tests/verification/${VER_GROUP})
+   set(REG_INPUT_DIR ${VER_OUTPUT_DIR}/histories)
 
    add_test(
        NAME ${TEST_CTEST_VERIFY}
@@ -244,3 +242,5 @@ else()
         DEPENDS "${ALL_VERIFICATION_DEPENDS}"
     )
 endif()
+
+seastack_set_suite_timeout(2400)
