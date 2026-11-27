@@ -46,6 +46,8 @@ class H5Writer {
     // We keep default copyability to avoid breaking existing usages.
     /** @return Original file path passed to the constructor. */
     [[nodiscard]] const std::string& GetPath() const noexcept { return file_path_; }
+    /// Flush buffered datasets and propagate write errors before reporting success.
+    void Flush() { file_.flush(H5F_SCOPE_LOCAL); }
 
     //-------------------------------------------------------------------------
     // Group

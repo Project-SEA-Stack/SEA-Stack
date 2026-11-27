@@ -23,6 +23,41 @@ configuration. After a build or package install, start from the
 [Quick start](../../README.md#quick-start) section of the main README; case
 YAML and assets live under [`data/demos/run_seastack/`](../../data/demos/run_seastack/).
 
+### Hydrodynamic bodies and BEM numbering
+
+The BEM file (BEMIO HDF5) defines the hydrodynamic bodies and their order:
+groups `body1`, `body2`, ... in the order the bodies were given to the BEM
+solver. The coupled coefficients use the same order. For `N` bodies, each
+body's added mass and radiation kernels hold its six rows against all `6N`
+degrees of freedom.
+
+- `name: bodyN` under `hydrodynamics.bodies` refers to BEM group `bodyN`:
+  row block `N` and column block `N` of the coupled coefficients.
+- The model YAML body that receives these loads has the same name, `bodyN`.
+- List every body in the BEM file, `body1` to `bodyN`, once each, all with
+  the same `h5_file`. A subset of a multibody file is rejected, because its
+  coefficients couple all of the bodies.
+- The order of `hydrodynamics.bodies` and of the model's `bodies` list does
+  not matter. Per-body settings (damping, hydrostatics, wetted surface)
+  follow the name.
+- Bodies without hydrodynamics, such as a crane arm or a payload, appear
+  only in the model YAML. They take no part in the BEM numbering.
+
+For the two-body RM3 file, the float is `body1` and the plate is `body2`:
+
+```yaml
+hydrodynamics:
+  bodies:
+    - name: body1                        # float: BEM body 1, DOFs 1-6
+      h5_file: ../assets/hydroData/rm3.h5
+    - name: body2                        # plate: BEM body 2, DOFs 7-12
+      h5_file: ../assets/hydroData/rm3.h5
+```
+
+A missing, duplicate or out-of-range body, a missing model body, a second BEM
+file or an incomplete body set stops the run before the first time step,
+naming the bodies and the BEM file.
+
 ## Demo-driven cases
 
 Preconfigured models (RM3, 5SA, OSWEC, IEA sphere, F3OF, and others) with

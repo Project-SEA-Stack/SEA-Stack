@@ -1359,20 +1359,31 @@ void SimulationExporter::RecordStep(::chrono::ChSystem* system) {
     }
 }
 
+void SimulationExporter::SetHydroBodyNames(std::vector<std::string> names) {
+    if (!impl_->hydro_components.empty()) {
+        throw std::logic_error("Cannot change hydro body names after recording starts");
+    }
+    impl_->hydro_body_names = std::move(names);
+}
+
 void SimulationExporter::RecordHydroForces(
         const std::vector<seastack::hydro::ComponentForceRecord>& records) {
-    if (impl_->export_config.level != ExportLevel::kDetailed) return;
+    if (!impl_->last_step_was_recorded || impl_->export_config.level != ExportLevel::kDetailed) return;
     if (records.empty()) return;
 
     // On first call, discover body count and set up buffers
-    if (impl_->hydro_components.empty() && impl_->hydro_body_names.empty()) {
+    if (impl_->hydro_components.empty()) {
         // Determine unique component types and body count from the first record
         // Each record has forces for all bodies via its BodyForces vector.
         const size_t num_bodies = records[0].forces.size();
-        // Body names come from the already-discovered body list
-        impl_->hydro_body_names.resize(num_bodies);
-        for (size_t i = 0; i < num_bodies && i < impl_->bodies.size(); ++i) {
-            impl_->hydro_body_names[i] = impl_->bodies[i].name;
+        if (impl_->hydro_body_names.empty() && num_bodies <= impl_->bodies.size()) {
+            // Direct exporter callers may supply records in model order.
+            for (size_t i = 0; i < num_bodies; ++i) {
+                impl_->hydro_body_names.push_back(impl_->bodies[i].name);
+            }
+        }
+        if (impl_->hydro_body_names.size() != num_bodies) {
+            throw std::runtime_error("Detailed hydro records and body names have different body counts");
         }
         impl_->hydro_sum_force.resize(num_bodies);
         impl_->hydro_sum_moment.resize(num_bodies);
@@ -1390,10 +1401,16 @@ void SimulationExporter::RecordHydroForces(
     const size_t num_bodies = impl_->hydro_body_names.size();
 
     // Accumulate per-component forces
-    for (size_t ci = 0; ci < records.size() && ci < impl_->hydro_components.size(); ++ci) {
+    if (records.size() != impl_->hydro_components.size()) {
+        throw std::runtime_error("Detailed hydro component count changed during recording");
+    }
+    for (size_t ci = 0; ci < records.size(); ++ci) {
         const auto& rec = records[ci];
         auto& hcb = impl_->hydro_components[ci];
-        for (size_t bi = 0; bi < num_bodies && bi < rec.forces.size(); ++bi) {
+        if (rec.type != hcb.type || rec.forces.size() != num_bodies) {
+            throw std::runtime_error("Inconsistent component or body in detailed hydro records");
+        }
+        for (size_t bi = 0; bi < num_bodies; ++bi) {
             const auto& gf = rec.forces[bi];
             hcb.force[bi].insert(hcb.force[bi].end(), {gf.force.x(), gf.force.y(), gf.force.z()});
             hcb.moment[bi].insert(hcb.moment[bi].end(), {gf.moment.x(), gf.moment.y(), gf.moment.z()});
@@ -1713,7 +1730,7 @@ void SimulationExporter::Finalize() {
     }
 
     // ── Hydro force component breakdown (detailed only) ─────────────────────
-    if (is_detailed && !impl_->hydro_body_names.empty()) {
+    if (is_detailed && !impl_->hydro_components.empty()) {
         const hsize_t N = static_cast<hsize_t>(impl_->time.size());
         std::array<hsize_t,2> d2_n3 = {N, 3};
 
@@ -1995,6 +2012,7 @@ void SimulationExporter::Finalize() {
         g_run.WriteAttribute("output_precision", std::string(impl_->export_config.use_float32 ? "float32" : "float64"));
     }
 
+    impl_->writer.Flush();
     if (impl_->options.log_final_output_path) {
         seastack::infra::cli::LogInfo(std::string("HDF5: wrote output to ") + impl_->options.output_path);
     }
@@ -2206,6 +2224,7 @@ void SimulationExporter::SetRunTiming(double, double, double, bool) {}
 void SimulationExporter::RecordHydroForces(const std::vector<seastack::hydro::ComponentForceRecord>&) {
     throw std::runtime_error("SimulationExporter requires HDF5 support (SEASTACK_ENABLE_HYDRO_IO=ON)");
 }
+void SimulationExporter::SetHydroBodyNames(std::vector<std::string>) {}
 void SimulationExporter::WriteWaveComponents(const std::vector<double>&, const std::vector<double>&,
                                              const std::vector<double>&, const std::vector<double>&,
                                              const std::vector<double>&) {

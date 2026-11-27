@@ -583,11 +583,11 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
             // Parse the name from this line (remove the "- " prefix first)
             std::string name_line = trimmed.substr(2); // Remove "- "
             std::string key, value;
-            if (ParseYAMLLine(name_line, key, value)) {
-                if (key == "name") {
-                    current_body.name = value;
-                }
+            if (!ParseYAMLLine(name_line, key, value) || key != "name" || value.empty()) {
+                throw std::runtime_error(Location(hydro_file_path, line_number) +
+                                         "each hydrodynamic body requires a nonempty name");
             }
+            current_body.name = value;
             continue;
         }
         
@@ -816,6 +816,10 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
                     } else if (key == "name") {
                         current_body.name = value;
                     } else if (key == "h5_file") {
+                        if (value.empty()) {
+                            throw std::runtime_error(Location(hydro_file_path, line_number) +
+                                                     "empty h5_file for body '" + current_body.name + "'");
+                        }
                         current_body.h5_file = ResolvePath(value, hydro_file_path);
                     } else if (key == "mesh_file") {
                         current_body.mesh_file = ResolvePath(value, hydro_file_path);

@@ -64,6 +64,18 @@ if(TARGET seastack_hydro_io)
         "SEASTACK_TEST_RM3_H5_FILE=\"${_seastack_test_rm3_h5}\""
         "SEASTACK_TEST_WIGLEY_H5_FILE=\"${_seastack_test_wigley_h5}\"")
     set_tests_properties(test_h5_reader_simulation_params PROPERTIES LABELS "unit;chrono-free")
+    # Malformed and equivalent BEM fixtures are generated with h5py and read by
+    # the production reader above. A missing h5py fails the test explicitly.
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_FOUND)
+        add_test(NAME test_bem_reader_inputs
+            COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/test_bem_reader_inputs.py"
+                $<TARGET_FILE:test_h5_reader_simulation_params>)
+        set_tests_properties(test_bem_reader_inputs PROPERTIES LABELS "unit;chrono-free")
+        seastack_python_interpreter_dll_path(test_bem_reader_inputs)
+    else()
+        message(WARNING "Python 3 not found: test_bem_reader_inputs is not registered")
+    endif()
 
     # IRF excitation frees component sets its kernel can no longer reach
     build_unit_test(test_irf_layer_release)

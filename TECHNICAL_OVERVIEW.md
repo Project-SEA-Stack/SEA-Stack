@@ -980,8 +980,11 @@ linearized infinite-frequency added-mass operator is `nDoF × nDoF`, including
 cross-coupling between bodies. Chrono stores it as `N` `ChBodyAddedMassBlock`
 entries: for body `i`, the block is `6 × nDoF` (that body's six rows against all
 hydro DOFs). BEMIO HDF5 supplies the corresponding strip per body in
-`inf_added_mass`—often `6 × (6N)` when coupling is exported, or `6×6` when only
-the self-block is present. The constant (ω → ∞) contribution then enters Chrono's
+`inf_added_mass`: `6 × (6N)`, or `6×6` for a single-body file. Every body in a
+multibody file must therefore be configured; blocks follow the BEM body
+numbering, not the YAML list order (see
+[Hydrodynamic bodies and BEM numbering](docs/usage/EXAMPLE_WORKFLOWS.md#hydrodynamic-bodies-and-bem-numbering)).
+The constant (ω → ∞) contribution then enters Chrono's
 assembled dynamics.
 
 Radiation memory (RIRF or state-space), excitation, hydrostatics, damping, and

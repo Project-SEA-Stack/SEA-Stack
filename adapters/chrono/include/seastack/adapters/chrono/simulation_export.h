@@ -279,6 +279,9 @@ class SimulationExporter {
     void RecordHydroForces(
         const std::vector<seastack::hydro::ComponentForceRecord>& records);
 
+    /// Bind detailed hydro result names in BEM block order before recording starts.
+    void SetHydroBodyNames(std::vector<std::string> names);
+
     /**
      * @brief Record MoorDyn line node positions / tensions for offline viz.
      *

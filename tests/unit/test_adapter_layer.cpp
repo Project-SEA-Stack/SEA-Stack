@@ -346,8 +346,13 @@ static void TestMultiBodyRouting() {
     ::chrono::ChSystemNSC system;
     auto bodies = MakeBodies(system, 3);
 
+    std::swap(bodies[0], bodies[2]);  // evaluator order is independent of the name suffix
     CountingEvaluator eval(3);
     ChronoForceAttacher attacher(bodies, std::ref(eval));
+    Check(bodies[0]->GetForces().front()->GetF_x()->GetVal(0) == 100.0,
+          "routing: first evaluator slot attached to body3");
+    Check(bodies[2]->GetForces().front()->GetF_x()->GetVal(0) == 300.0,
+          "routing: third evaluator slot attached to body1");
 
     // Body 1: force=(100,200,300) moment=(10,20,30)
     Check(attacher.CoordinateFuncForBody(1, 0) == 100.0, "routing: body1 surge");

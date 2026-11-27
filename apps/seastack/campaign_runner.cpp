@@ -677,8 +677,13 @@ int RunCampaign(const std::string& campaign_yaml_path,
 
     // 3. Load hydro template (needed for default heading/seed)
     YAMLHydroData hydro_template;
-    if (!cfg.hydro_file.empty() && fs::exists(cfg.hydro_file)) {
-        hydro_template = ReadHydroYAML(cfg.hydro_file);
+    if (!cfg.hydro_file.empty()) {
+        try {
+            hydro_template = ReadHydroYAML(cfg.hydro_file);
+        } catch (const std::exception& e) {
+            seastack::infra::cli::LogError("[campaign] Could not load " + cfg.hydro_file + ": " + e.what());
+            return 1;
+        }
     }
 
     // Fill in default heading/seed from template if not specified in axes
@@ -803,7 +808,8 @@ int RunCampaign(const std::string& campaign_yaml_path,
             SingleRunConfig run_cfg;
             run_cfg.model_file      = cfg.model_file;
             run_cfg.simulation_file = cfg.simulation_file;
-            run_cfg.hydro_source    = cell_hydro;
+            if (!cfg.hydro_file.empty()) run_cfg.hydro_source = cell_hydro;
+            run_cfg.hydro_yaml_path = cfg.hydro_file;
             run_cfg.nogui           = true;
             run_cfg.debug_mode      = debug_mode;
             run_cfg.profile_mode    = profile_mode;
@@ -883,7 +889,8 @@ int RunCampaign(const std::string& campaign_yaml_path,
                 SingleRunConfig run_cfg;
                 run_cfg.model_file      = cfg.model_file;
                 run_cfg.simulation_file = cfg.simulation_file;
-                run_cfg.hydro_source    = cell_hydro;
+                if (!cfg.hydro_file.empty()) run_cfg.hydro_source = cell_hydro;
+                run_cfg.hydro_yaml_path = cfg.hydro_file;
                 run_cfg.nogui           = true;
                 run_cfg.debug_mode      = debug_mode;
                 run_cfg.profile_mode    = profile_mode;
@@ -1031,7 +1038,11 @@ int RunCampaign(const std::string& campaign_yaml_path,
     bool scatter_requested = !cfg.scatter_file.empty();
     int scatter_matched_cells = 0;
     int scatter_total_ok_cells = 0;
-    if (scatter_requested && fs::exists(cfg.scatter_file)) {
+    const bool failed_cells = std::any_of(cells.begin(), cells.end(),
+        [](const CellRecord& cell) { return cell.status == CellStatus::kFailed; });
+    if (scatter_requested && failed_cells) {
+        seastack::infra::cli::LogWarning("[campaign] AEP unavailable: one or more cells failed.");
+    } else if (scatter_requested && fs::exists(cfg.scatter_file)) {
         auto scatter_entries = LoadScatterCSV(cfg.scatter_file,
                                               cfg.scatter_hs_column,
                                               cfg.scatter_tp_column,
@@ -1076,7 +1087,7 @@ int RunCampaign(const std::string& campaign_yaml_path,
     std::string h5_path = (fs::path(cfg.output_directory) / "power_matrix_summary.h5").string();
     try {
         WriteSummaryHDF5(h5_path, cells, cfg, campaign_yaml_path, aep_wh,
-                         scatter_requested, scatter_matched_cells, scatter_total_ok_cells);
+                         scatter_requested && !failed_cells, scatter_matched_cells, scatter_total_ok_cells);
         seastack::infra::cli::LogSuccess("[campaign] Summary HDF5: " + h5_path);
     } catch (const H5::Exception& e) {
         seastack::infra::cli::LogError(

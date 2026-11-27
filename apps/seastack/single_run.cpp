@@ -249,7 +249,10 @@ static std::shared_ptr<::chrono::ChSystem> InitializeChronoSystem(
         seastack::infra::debug::LogDebug("Creating Chrono YAML parser");
         HCParser parser;
 
-        std::filesystem::path model_dir = std::filesystem::path(model_file).parent_path();
+        // Chrono joins its script directory with model-relative asset paths; an empty
+        // parent (a bare model filename) would resolve them from the filesystem root.
+        std::filesystem::path model_dir =
+            std::filesystem::absolute(std::filesystem::path(model_file)).lexically_normal().parent_path();
         parser.SetScriptDir(model_dir.generic_string());
         seastack::infra::debug::LogDebug(std::string("Script directory set to: ") + model_dir.generic_string());
 
@@ -573,17 +576,12 @@ SingleRunResult RunSingleCase(const SingleRunConfig& config) {
         if (auto* path_ptr = std::get_if<std::string>(&config.hydro_source)) {
             hydro_file_path = *path_ptr;
             if (!hydro_file_path.empty()) {
-                // Source is a file path — parse it
-                if (std::filesystem::exists(hydro_file_path)) {
-                    hydro_data = ReadHydroYAML(hydro_file_path);
-                    hydro_data_ready = true;
-                } else {
-                    seastack::infra::cli::LogWarning("Hydro file not found: " + hydro_file_path);
-                    seastack::infra::cli::ShowSummaryLine("🌊", "Type", "None (file not found)", seastack::infra::LogColor::Yellow);
-                }
+                hydro_data = ReadHydroYAML(hydro_file_path);
+                hydro_data_ready = true;
             }
         } else if (auto* data_ptr = std::get_if<YAMLHydroData>(&config.hydro_source)) {
             hydro_data = *data_ptr;
+            hydro_file_path = config.hydro_yaml_path;
             hydro_data_ready = true;
         }
 
@@ -632,10 +630,7 @@ SingleRunResult RunSingleCase(const SingleRunConfig& config) {
                     try {
                         hydro_forces->BuildModel();
                     } catch (const std::exception& e) {
-                        seastack::infra::cli::LogError(
-                            std::string("Invalid hydrodynamic configuration: ") + e.what());
-                        result.error_message = e.what();
-                        return result;
+                        throw std::runtime_error(std::string("Invalid hydrodynamic configuration: ") + e.what());
                     } catch (...) {
                         seastack::infra::cli::LogError(
                             "Invalid hydrodynamic configuration: unexpected exception while "
@@ -691,24 +686,14 @@ SingleRunResult RunSingleCase(const SingleRunConfig& config) {
 #if defined(SEASTACK_HAVE_HYDRO_IO)
             catch (const H5::Exception& e) {
                 std::string detail = e.getFuncName() + std::string(" — ") + e.getDetailMsg();
-                seastack::infra::cli::LogError(
-                    std::string("Failed to setup hydrodynamic forces (HDF5): ") + detail);
-                seastack::infra::cli::CollectWarning("Continuing without hydrodynamic forces...");
-                seastack::infra::cli::ShowSummaryLine("🌊", "Type", "None (setup failed)", seastack::infra::LogColor::Yellow);
+                throw std::runtime_error("Failed to set up hydrodynamic forces: " + detail);
             }
 #endif
             catch (const std::exception& e) {
-                seastack::infra::cli::LogError(std::string("Failed to setup hydrodynamic forces: ") + e.what());
-                seastack::infra::cli::CollectWarning("Continuing without hydrodynamic forces...");
-                seastack::infra::cli::ShowSummaryLine("🌊", "Type", "None (setup failed)", seastack::infra::LogColor::Yellow);
-            } catch (...) {
-                seastack::infra::cli::LogError(
-                    "Failed to setup hydrodynamic forces: unexpected exception during hydro setup "
-                    "(possible cross-library exception handling issue).");
-                seastack::infra::cli::CollectWarning("Continuing without hydrodynamic forces...");
-                seastack::infra::cli::ShowSummaryLine("🌊", "Type", "None (setup failed)", seastack::infra::LogColor::Yellow);
+                throw std::runtime_error("Failed to set up hydrodynamic forces (" +
+                    (hydro_file_path.empty() ? "in-memory configuration" : hydro_file_path) + "): " + e.what());
             }
-        } else if (hydro_file_path.empty()) {
+        } else {
             // No hydro source provided at all
             seastack::infra::debug::LogDebug("No hydro data provided, running without hydrodynamic forces");
             if (config.debug_mode) {
@@ -981,6 +966,11 @@ SingleRunResult RunSingleCase(const SingleRunConfig& config) {
                 exporter = std::make_unique<seastack::chrono::SimulationExporter>(exp_opts);
 
                 if (exp_opts.export_config.level == seastack::chrono::ExportLevel::kDetailed && hydro_forces) {
+                    std::vector<std::string> names;
+                    for (const auto& body : hydro_forces->GetBodies()) {
+                        names.push_back(body->GetName());
+                    }
+                    exporter->SetHydroBodyNames(std::move(names));
                     hydro_forces->SetPerComponentCaptureEnabled(true);
                     export_detailed_hydro = true;
                 }
@@ -1067,18 +1057,16 @@ SingleRunResult RunSingleCase(const SingleRunConfig& config) {
 #if defined(SEASTACK_HAVE_HYDRO_IO)
             catch (const H5::Exception& e) {
                 std::string detail = e.getFuncName() + std::string(" — ") + e.getDetailMsg();
-                seastack::infra::cli::LogWarning(std::string("HDF5 exporter disabled (HDF5): ") + detail);
-                exporter.reset();
+                throw std::runtime_error("Could not initialize results in " + resolved_output_dir.string() + ": " + detail);
             }
 #endif
             catch (const std::exception& e) {
+#ifdef SEASTACK_HAVE_HYDRO_IO
+                throw std::runtime_error("Could not initialize results in " + resolved_output_dir.string() + ": " + e.what());
+#else
                 seastack::infra::cli::LogWarning(std::string("HDF5 exporter disabled: ") + e.what());
                 exporter.reset();
-            } catch (...) {
-                seastack::infra::cli::LogWarning(
-                    "HDF5 exporter disabled: unexpected exception during HDF5 export "
-                    "(possible cross-library exception handling issue).");
-                exporter.reset();
+#endif
             }
         }
 
@@ -1767,7 +1755,16 @@ SingleRunResult RunSingleCase(const SingleRunConfig& config) {
             }
             exporter->SetRunMetadata(std::string(""), std::string(""), wall_s, step_count, loop_dt, system->GetChTime());
             exporter->SetRunTiming(setup_wall_s, active_wall_s, paused_wall_s, !nogui);
+#ifdef SEASTACK_HAVE_HYDRO_IO
+            try {
+                exporter->Finalize();
+            } catch (const H5::Exception& e) {
+                throw std::runtime_error("Could not finalize results in " + resolved_output_dir.string() +
+                                         ": " + e.getDetailMsg());
+            }
+#else
             exporter->Finalize();
+#endif
         }
 
         result.primary_artifact_path = persisted_hdf5_path;

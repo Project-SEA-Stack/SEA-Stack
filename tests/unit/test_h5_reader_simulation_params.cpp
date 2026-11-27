@@ -35,7 +35,20 @@ static void Check(bool ok, const std::string& label) {
     }
 }
 
-int main() {
+int main(int argc, char** argv) {
+    // Also exercise the production reader on fixtures supplied by integration tests.
+    if (argc == 3) {
+        try {
+            seastack::hydro_io::H5FileInfo reader(argv[1], std::stoi(argv[2]));
+            const auto data = reader.ReadH5Data();
+            std::cout << data.num_bodies() << " bodies, rho=" << data.GetSimulationInfo().rho
+                      << ", depth=" << data.GetSimulationInfo().water_depth << "\n";
+            return EXIT_SUCCESS;
+        } catch (const std::exception& error) {
+            std::cerr << error.what() << "\n";
+            return EXIT_FAILURE;
+        }
+    }
     const std::string rm3_path  = SEASTACK_TEST_RM3_H5_FILE;
     const std::string wigley_path = SEASTACK_TEST_WIGLEY_H5_FILE;
 

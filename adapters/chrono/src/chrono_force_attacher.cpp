@@ -14,7 +14,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <cmath>
 #include <stdexcept>
 #include <string>
@@ -79,28 +78,6 @@ struct ChronoForceAttacher::BodyForceCallbacks {
 // ChronoForceAttacher
 // ────────────────────────────────────────────────────────────────────
 
-int ChronoForceAttacher::ParseBodyNumber(const std::string& body_name) {
-    if (body_name.size() < 5 || body_name.compare(0, 4, "body") != 0) {
-        LOG_ERROR("ParseBodyNumber: invalid ChBody name "
-                  "(expected \"body\" prefix and at least one digit): \""
-                  << body_name << "\"");
-        throw std::invalid_argument(
-            "ChBody name must start with \"body\" and be at least "
-            "5 characters (e.g. body1), got: \"" + body_name + "\"");
-    }
-    const std::string suffix = body_name.substr(4);
-    if (!std::all_of(suffix.begin(), suffix.end(),
-                     [](unsigned char c) { return std::isdigit(c) != 0; })) {
-        LOG_ERROR("ParseBodyNumber: invalid ChBody name "
-                  "(suffix after \"body\" must be decimal digits): \""
-                  << body_name << "\"");
-        throw std::invalid_argument(
-            "ChBody name must match pattern body<N> with N composed of "
-            "decimal digits only, got: \"" + body_name + "\"");
-    }
-    return std::stoi(suffix);
-}
-
 ChronoForceAttacher::ChronoForceAttacher(
     std::vector<std::shared_ptr<::chrono::ChBody>> bodies,
     ForceEvaluator evaluator,
@@ -122,11 +99,9 @@ ChronoForceAttacher::ChronoForceAttacher(
 
     callbacks_.reserve(num_bodies_);
     for (int b = 0; b < num_bodies_; ++b) {
-        const int body_num = ParseBodyNumber(bodies_[b]->GetName());
-
         BodyForceCallbacks cb;
         for (int i = 0; i < kDofPerBody; ++i) {
-            cb.funcs[i] = std::make_shared<ComponentFunc>(this, body_num, i);
+            cb.funcs[i] = std::make_shared<ComponentFunc>(this, b + 1, i);
         }
 
         cb.force = std::make_shared<ChForce>();

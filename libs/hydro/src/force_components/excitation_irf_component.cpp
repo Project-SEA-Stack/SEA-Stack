@@ -148,6 +148,14 @@ ExcitationIrfComponent::ExcitationIrfComponent(
             }
         }
 
+        // The convolution reuses body1's elevation samples at each retained lag.
+        if (b > 0) {
+            const auto& first = body_irfs_.front().time_vec;
+            if (first.size() != tvec.size() || ((first - tvec).array().abs() > 1e-10).any()) {
+                throw std::runtime_error("Time grid differs from body1 in body" + std::to_string(b + 1) +
+                                         "/hydro_coeffs/excitation/impulse_response_fun/t");
+            }
+        }
         body_irfs_[b].time_vec  = tvec;
         body_irfs_[b].width_vec = ComputeWidthVector(tvec);
         body_irfs_[b].kernel    = kmat;

@@ -16,7 +16,7 @@
  * body references. Destroying the attacher while Chrono still holds
  * force callbacks would produce dangling pointer dereferences.
  *
- * KEY ASSUMPTIONS: 6 DOF per body, bodies named "body1", "body2", etc.
+ * KEY ASSUMPTIONS: 6 DOF per body, in the order supplied to the force evaluator.
  *********************************************************************/
 
 #ifndef SEASTACK_ADAPTERS_CHRONO_FORCE_ATTACHER_H
@@ -79,9 +79,8 @@ struct DivergenceLimits {
  *
  * ## Body Indexing Convention
  *
- *   Chrono bodies must be named "body1", "body2", etc. The numeric suffix is
- *   parsed to determine body order. The callback interface uses 1-based body
- *   indexing to match Chrono's naming convention.
+ *   The callback interface uses one-based positions in the supplied body
+ *   vector. State extraction and force evaluation use that same order.
  *
  * ## Lifetime
  *
@@ -149,7 +148,6 @@ class ChronoForceAttacher {
 
     seastack::hydro::SystemState cached_state_;
 
-    static int ParseBodyNumber(const std::string& body_name);
     void CheckBodyStateDivergence();
     void CheckForceValidity();
 };

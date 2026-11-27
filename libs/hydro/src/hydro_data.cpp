@@ -144,13 +144,11 @@ Eigen::VectorXd HydroData::GetRIRFTimeVector() const {
     constexpr double kRirfTimeTolerance = 1e-10;
     auto& rirf_time_vector = body_data_[0].rirf_time_vector;
     for (size_t ii = 1; ii < body_data_.size(); ii++) {
-        for (Eigen::Index jj = 0; jj < body_data_[ii].rirf_time_vector.size(); jj++) {
-            if (std::abs(body_data_[ii].rirf_time_vector[jj] - rirf_time_vector[jj]) >
-                kRirfTimeTolerance) {
-                throw std::runtime_error(
-                    "RIRF time vectors have to be exactly the same for all bodies. Difference found in body " +
-                    std::to_string(ii) + " at time index " + std::to_string(jj) + ".");
-            }
+        const auto& other = body_data_[ii].rirf_time_vector;
+        if (other.size() != rirf_time_vector.size() ||
+            ((other - rirf_time_vector).array().abs() > kRirfTimeTolerance).any()) {
+            throw std::runtime_error("Time grid differs from body1 in body" + std::to_string(ii + 1) +
+                                     "/hydro_coeffs/radiation_damping/impulse_response_fun/t");
         }
     }
     return rirf_time_vector;

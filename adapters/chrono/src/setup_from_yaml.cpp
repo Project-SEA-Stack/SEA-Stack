@@ -26,6 +26,7 @@
 #include <seastack/hydro/radiation_types.h>
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
@@ -258,46 +259,90 @@ std::shared_ptr<WaveBase> CreateWaveFromSettings(const WaveSettings& wave_settin
     return wave_field;
 }
 
+/// Names listed under hydrodynamics.bodies, for diagnostics.
+std::string ListedNames(const std::vector<HydroBody>& hydro_bodies) {
+    std::string names;
+    for (const auto& body : hydro_bodies) {
+        names += (names.empty() ? "" : ", ") + body.name;
+    }
+    return names.empty() ? "none" : names;
+}
+
 /**
- * @brief Match hydrodynamic bodies with Chrono bodies by name.
+ * @brief Bind each hydrodynamic body to its BEM block and Chrono body.
+ *
+ * The BEM file's body<N> groups define the numbering: `name: bodyN` selects
+ * row block N and column block N of the coupled coefficients and the model
+ * body of the same name. The result is in BEM order, independent of the
+ * order of the hydro YAML list and of the model. Every body in the BEM file
+ * must be configured, because its coefficients couple all of them. Purely
+ * mechanical model bodies are not listed and take no part in the numbering.
  */
 std::vector<std::shared_ptr<ChBody>> MatchBodiesByName(
     const std::vector<HydroBody>& hydro_bodies,
     const std::vector<std::shared_ptr<ChBody>>& chrono_bodies,
+    std::vector<HydroBody>& ordered_configs,
     std::string& h5_file_path) {
-    
-    std::vector<std::shared_ptr<ChBody>> matched_bodies;
-    
-    // For now, we'll use the first H5 file found (assuming all bodies use the same file)
-    // In the future, this could be enhanced to support different H5 files per body
-    if (!hydro_bodies.empty()) {
-        h5_file_path = hydro_bodies[0].h5_file;
-    }
-    
-    // Match bodies by name
     for (const auto& hydro_body : hydro_bodies) {
-        bool found = false;
-        
+        if (hydro_body.h5_file.empty()) {
+            continue;
+        }
+        std::error_code ec;  // a missing file is never equivalent; the reader reports it
+        if (!h5_file_path.empty() && h5_file_path != hydro_body.h5_file &&
+            !std::filesystem::equivalent(h5_file_path, hydro_body.h5_file, ec)) {
+            throw std::runtime_error("Hydrodynamic bodies must share a BEM file; " + hydro_body.name +
+                                     " requests '" + hydro_body.h5_file + "' instead of '" + h5_file_path + "'");
+        }
+        h5_file_path = hydro_body.h5_file;
+    }
+    if (h5_file_path.empty()) {
+        throw std::runtime_error("Hydrodynamics requires bodies with a BEM h5_file");
+    }
+#ifdef SEASTACK_HAVE_HYDRO_IO
+    const int bem_bodies = seastack::hydro_io::CountBemBodies(h5_file_path);
+    if (static_cast<size_t>(bem_bodies) != hydro_bodies.size()) {
+        const std::string range = bem_bodies == 1 ? "body1" : "body1..body" + std::to_string(bem_bodies);
+        throw std::runtime_error(
+            "BEM file '" + h5_file_path + "' defines " + std::to_string(bem_bodies) +
+            " hydrodynamic bodies (" + range + "), but hydrodynamics.bodies lists " +
+            std::to_string(hydro_bodies.size()) + " (" + ListedNames(hydro_bodies) +
+            "). The added-mass and radiation coefficients couple every body in the file, so "
+            "configure the complete set " + range + ", each with a model body of the same name. "
+            "Bodies without hydrodynamics belong only in the model file.");
+    }
+#endif
+    std::vector<std::shared_ptr<ChBody>> matched_bodies(hydro_bodies.size());
+    ordered_configs.resize(hydro_bodies.size());
+    for (const auto& hydro_body : hydro_bodies) {
+        const auto& name = hydro_body.name;
+        if (name.compare(0, 4, "body") != 0) {
+            throw std::runtime_error("Expected a BEM body<N> name, got '" + name + "'");
+        }
+        size_t number = 0;
+        const char* end = name.data() + name.size();
+        const auto parsed = std::from_chars(name.data() + 4, end, number);
+        if (parsed.ec != std::errc{} || parsed.ptr != end || number == 0 ||
+            number > matched_bodies.size()) {
+            throw std::runtime_error("Hydrodynamic body '" + name + "' is outside body1..body" +
+                                     std::to_string(matched_bodies.size()));
+        }
+        auto& matched = matched_bodies[number - 1];
+        if (matched) {
+            throw std::runtime_error("Duplicate hydrodynamic body number: " + name);
+        }
         for (const auto& chrono_body : chrono_bodies) {
-            if (chrono_body->GetName() == hydro_body.name) {
-                matched_bodies.push_back(chrono_body);
-                found = true;
-                
-                // Log the matched body details
-                seastack::infra::debug::LogDebug(std::string("Body: ") + hydro_body.name + 
-                          " -> h5: " + h5_file_path + 
-                          ", excitation: " + (hydro_body.include_excitation ? "true" : "false") + 
-                          ", radiation: " + (hydro_body.include_radiation ? "true" : "false"));
-                
-                break;
+            if (chrono_body && chrono_body->GetName() == name) {
+                if (matched) {
+                    throw std::runtime_error("Multiple model bodies match hydrodynamic body '" + name + "'");
+                }
+                matched = chrono_body;
             }
         }
-        
-        if (!found) {
-            seastack::infra::cli::LogWarning("Hydrodynamic body '" + hydro_body.name + "' not found in Chrono system");
+        if (!matched) {
+            throw std::runtime_error("Hydrodynamic body '" + name + "' not found in Chrono system");
         }
+        ordered_configs[number - 1] = hydro_body;
     }
-    
     return matched_bodies;
 }
 
@@ -326,11 +371,8 @@ std::unique_ptr<HydroSystem> SetupHydroFromYAML(
     
     // Match hydrodynamic bodies with Chrono bodies (multibody: matches all configured bodies)
     std::string h5_file_path;
-    auto matched_bodies = MatchBodiesByName(hydro_data.bodies, bodies, h5_file_path);
-    
-    if (matched_bodies.empty()) {
-        throw std::runtime_error("No hydrodynamic bodies found in Chrono system");
-    }
+    std::vector<HydroBody> ordered_configs;
+    auto matched_bodies = MatchBodiesByName(hydro_data.bodies, bodies, ordered_configs, h5_file_path);
 
     // Chrono's GMRES solver is sensitive to body ordering in the system body list
     // when ChLoadHydrodynamics (infinite-frequency added mass) is active. The
@@ -423,7 +465,7 @@ std::unique_ptr<HydroSystem> SetupHydroFromYAML(
         hs_configs.reserve(hydro_data.bodies.size());
         int nl_count = 0;
         int nl_fk_count = 0;
-        for (const auto& body : hydro_data.bodies) {
+        for (const auto& body : ordered_configs) {
             BodyHSConfig cfg;
             cfg.model = body.hydrostatics.model;
             cfg.mesh_file = body.hydrostatics.mesh_file;
@@ -629,7 +671,7 @@ std::unique_ptr<HydroSystem> SetupHydroFromYAML(
             std::vector<std::array<double, 6>> per_body;
             per_body.reserve(hydro_data.bodies.size());
             bool has_any = false;
-            for (const auto& body : hydro_data.bodies) {
+            for (const auto& body : ordered_configs) {
                 per_body.push_back(body.*member_ptr);
                 for (double c : body.*member_ptr) {
                     if (c != 0.0) { has_any = true; break; }
@@ -642,7 +684,7 @@ std::unique_ptr<HydroSystem> SetupHydroFromYAML(
             // entry is visible in the run log. Values are SI, per DOF
             // [surge, sway, heave, roll, pitch, yaw].
             for (size_t bi = 0; bi < hydro_data.bodies.size(); ++bi) {
-                const auto& coeffs = hydro_data.bodies[bi].*member_ptr;
+                const auto& coeffs = ordered_configs[bi].*member_ptr;
                 const bool body_has = std::any_of(coeffs.begin(), coeffs.end(),
                                                   [](double c) { return c != 0.0; });
                 std::ostringstream oss;
@@ -656,7 +698,7 @@ std::unique_ptr<HydroSystem> SetupHydroFromYAML(
                 } else {
                     oss << "none";
                 }
-                LOG_INFO(label << " " << hydro_data.bodies[bi].name << " = " << oss.str()
+                LOG_INFO(label << " " << ordered_configs[bi].name << " = " << oss.str()
                                << " (source: hydro YAML)");
             }
         };

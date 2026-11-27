@@ -18,6 +18,7 @@
  *********************************************************************/
 
 #include <seastack/adapters/chrono/hydro_system.h>
+#include <seastack/adapters/chrono/setup_from_yaml.h>
 #include <seastack/hydro/config/hydro_config.h>
 #include <seastack/hydro/force_components/radiation_cc_component.h>
 #include <seastack/hydro/hydro_model_builder.h>
@@ -449,6 +450,91 @@ void TestChronoAddedMass() {
     if (!msg.empty()) std::cout << "    error: " << msg << "\n";
 }
 
+void TestNamedAddedMassBlocks() {
+    Rm3Chrono s;
+    s.sys.SetSolverType(chrono::ChSolver::Type::GMRES);
+    seastack::hydro::YAMLHydroData config;
+    config.waves.type = "still";
+    for (int number : {2, 1}) {
+        auto body = chrono_types::make_shared<chrono::ChBody>();
+        body->SetName("body" + std::to_string(number));
+        body->SetMass(1e6);
+        body->SetInertiaXX({1e8, 1e8, 1e8});
+        s.sys.Add(body);
+        s.bodies.push_back(body);
+        seastack::hydro::HydroBody settings;
+        settings.name = body->GetName();
+        settings.h5_file = SEASTACK_TEST_RM3_H5_FILE;
+        config.bodies.push_back(settings);
+    }
+    s.hydro = seastack::chrono::SetupHydroFromYAML(config, s.bodies, 0.01, 1.0, 0.0);
+    const Eigen::MatrixXd assembled = AddedMassInSystem(s);
+    const auto bem = LoadRm3();
+    for (const auto& row : s.bodies) {
+        const int i = row->GetName() == "body1" ? 0 : 1;
+        for (const auto& col : s.bodies) {
+            const int j = col->GetName() == "body1" ? 0 : 1;
+            const auto actual = assembled.block<6, 6>(row->GetOffset_w(), col->GetOffset_w());
+            Eigen::MatrixXd expected = bem.GetInfAddedMassMatrix(i).middleCols(6 * j, 6);
+            Check(actual.isApprox(expected, 1e-11),
+                  "named RM3 added mass: row " + row->GetName() + ", column " + col->GetName());
+        }
+    }
+}
+
+/// Configuring part of a coupled BEM file fails at setup with a diagnostic;
+/// a purely mechanical model body takes no part in the BEM numbering.
+void TestCompleteCoupledBodySet() {
+    std::cout << "\n[9] Hydrodynamic body set must match the BEM file\n";
+    auto make_system = [](const std::vector<std::string>& names, Rm3Chrono& s) {
+        for (const auto& name : names) {
+            auto body = chrono_types::make_shared<chrono::ChBody>();
+            body->SetName(name);
+            body->SetMass(1e6);
+            body->SetInertiaXX({1e8, 1e8, 1e8});
+            s.sys.Add(body);
+            s.bodies.push_back(body);
+        }
+    };
+    auto config = [](const std::vector<std::string>& names, const std::string& h5) {
+        seastack::hydro::YAMLHydroData c;
+        c.waves.type = "still";
+        for (const auto& name : names) {
+            seastack::hydro::HydroBody b;
+            b.name = name;
+            b.h5_file = h5;
+            c.bodies.push_back(b);
+        }
+        return c;
+    };
+
+    for (const std::string listed : {"body1", "body2"}) {
+        Rm3Chrono s;
+        make_system({"body1", "body2"}, s);
+        const std::string msg = ThrownMessage([&] {
+            seastack::chrono::SetupHydroFromYAML(config({listed}, SEASTACK_TEST_RM3_H5_FILE), s.bodies, 0.01,
+                                                 1.0, 0.0);
+        });
+        Check(Contains(msg, "defines 2 hydrodynamic bodies (body1..body2)") &&
+                  Contains(msg, "lists 1 (" + listed + ")") && Contains(msg, "configure the complete set"),
+              "RM3 with only " + listed + " configured is rejected at setup");
+        Check(!Contains(msg, "Incorrect added mass block size"), "diagnostic precedes the Chrono block check");
+        if (!Contains(msg, "configure the complete set")) std::cout << "    error: " << msg << "\n";
+    }
+
+    Rm3Chrono s;
+    make_system({"body1", "arm"}, s);  // "arm" is purely mechanical
+    std::unique_ptr<seastack::chrono::HydroSystem> hydro;
+    const std::string msg = ThrownMessage([&] {
+        hydro = seastack::chrono::SetupHydroFromYAML(config({"body1"}, SEASTACK_TEST_SPHERE_H5_FILE), s.bodies,
+                                                     0.01, 1.0, 0.0);
+        hydro->BuildModel();
+    });
+    Check(msg.empty() && hydro && hydro->GetBodies().size() == 1 && hydro->GetBodies()[0]->GetName() == "body1",
+          "single-body BEM file with an additional mechanical body is accepted");
+    if (!msg.empty()) std::cout << "    error: " << msg << "\n";
+}
+
 }  // namespace
 
 int main() {
@@ -457,7 +543,8 @@ int main() {
         {"reader scaling", TestReaderScaling}, {"coupled matrices", TestCoupledMatrices},
         {"frequency matching", TestFrequencyMatching}, {"builder", TestBuilder},
         {"component", TestComponent}, {"defaults", TestDefaults},
-        {"chrono added mass", TestChronoAddedMass}};
+        {"chrono added mass", TestChronoAddedMass}, {"named BEM blocks", TestNamedAddedMassBlocks},
+        {"complete coupled body set", TestCompleteCoupledBodySet}};
     for (const auto& [name, fn] : tests) {
         try {
             fn();

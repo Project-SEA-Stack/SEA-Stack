@@ -112,7 +112,8 @@ class HydroSystem {
     /**
      * @brief Main constructor.
      *
-     * @param user_bodies List of pointers to bodies for the hydro forces.
+     * @param user_bodies Hydrodynamic bodies in BEM row and column-block order.
+     *     Exclude purely mechanical bodies. Per-body settings use this same order.
      * @param h5_file_name Name of the h5 file where hydro data is stored.
      * @param waves WaveBase object. Defaults to NoWave if not provided.
      */

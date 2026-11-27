@@ -21,6 +21,15 @@ class H5File;
 
 namespace seastack::hydro_io {
 
+/**
+ * @brief Number of hydrodynamic bodies in a BEMIO file.
+ *
+ * Counts the consecutive groups body1, body2, ... that define the BEM body
+ * numbering and the 6-DOF row and column blocks of the coupled coefficients.
+ * @throws std::runtime_error if the file cannot be opened.
+ */
+int CountBemBodies(const std::string& h5_path);
+
 class H5FileInfo {
   public:
     H5FileInfo(std::string file, int num_bod = 1);

@@ -127,6 +127,8 @@ int main() {
         const fs::path out = FreshDir("viewer");
         seastack::app::SingleRunConfig cfg = Rm3Regular(out);
         cfg.ui_override = std::make_shared<FailingUI>(4);
+        cfg.export_config.level = seastack::chrono::ExportLevel::kDetailed;
+        cfg.export_config.decimation = 3;
         const seastack::app::SingleRunResult r = seastack::app::RunSingleCase(cfg);
         TEST_ASSERT(r.exit_code != 0, "F1: a viewer error is reported (non-zero exit code)");
         TEST_ASSERT(r.error_message.find("viewer error") != std::string::npos,
@@ -134,6 +136,8 @@ int main() {
         TEST_ASSERT(r.sim_time_final > 0.0, "F1: the run stepped before the failure");
         const long long n = RecordedSamples(out);
         TEST_ASSERT(n > 0, "F1: results written up to the failure (" + std::to_string(n) + " samples)");
+        TEST_ASSERT(HasObject(out, "/results/hydro/component_sum/body2/force"),
+                    "F1: decimated interactive hydro forces finalized");
     }
 
     {  // F2
@@ -167,6 +171,18 @@ int main() {
         const long long n = RecordedSamples(out);
         TEST_ASSERT(n > 1000, "F3: full results written (" + std::to_string(n) + " samples)");
         TEST_ASSERT(!HasObject(out, "/visualization"), "F3: partial /visualization removed");
+    }
+
+    {
+        const fs::path out = FreshDir("missing_hydro");
+        auto cfg = Rm3Regular(out);
+        cfg.hydro_source = (out / "missing.hydro.yaml").string();
+        const auto result = seastack::app::RunSingleCase(cfg);
+        TEST_ASSERT(result.exit_code != 0 && result.sim_time_final == 0.0,
+                    "missing requested hydro fails before advancing time");
+        TEST_ASSERT(result.error_message.find("missing.hydro.yaml") != std::string::npos &&
+                    result.primary_artifact_path.empty() && RecordedSamples(out) == -1,
+                    "missing hydro identifies the source and returns no successful output");
     }
 
     seastack::infra::Shutdown();

@@ -402,6 +402,19 @@ if(TARGET run_seastack AND SEASTACK_ENABLE_CHRONO)
         COST 5
         SKIP_RETURN_CODE ${SEASTACK_SKIP_MISSING_PYTHON_DEPS}
     )
+    if(TARGET seastack_hydro_io)
+        add_test(NAME test_hydro_integrity
+            COMMAND ${Python3_EXECUTABLE}
+                "${CMAKE_SOURCE_DIR}/tests/regression/run_seastack/test_hydro_integrity.py"
+                --exe $<TARGET_FILE:run_seastack> $<$<BOOL:${SEASTACK_ENABLE_MOORING}>:--mooring>
+            COMMAND_EXPAND_LISTS)
+        set_tests_properties(test_hydro_integrity PROPERTIES LABELS "regression;chrono;rm3;execute" COST 10)
+        if(WIN32)
+            set_tests_properties(test_hydro_integrity PROPERTIES
+                ENVIRONMENT "SEASTACK_RUN_DLL_DIRS=${_cc_funnel_run_path}"
+                ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${Python3_ROOT_DIR}/Library/bin")
+        endif()
+    endif()
     if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.22")
         # numpy / h5py from a conda Python need its DLL folders on PATH.
         set_tests_properties(test_initial_velocity PROPERTIES
