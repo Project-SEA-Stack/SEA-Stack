@@ -136,12 +136,13 @@ struct StateSpaceOptions {
     int max_order = 10;
     
     /**
-     * @brief R² threshold. Currently NOT used to select or reject fits.
+     * @brief R² target, in (0, 1]; a value outside this range is an error.
      * 
-     * The fitter always tries every order up to max_order and keeps the one
-     * with the best R² (higher orders can add fast-decaying poles that improve
-     * transient accuracy). This value is only range-checked (0, 1]; it is kept
-     * so existing configurations remain valid. Default: 0.95.
+     * It does not select or reject fits: the fitter tries every order up to
+     * max_order and keeps the one with the best R² (higher orders can add
+     * fast-decaying poles that improve transient accuracy). Each kernel whose
+     * best fit is below the target is reported with its R² and order.
+     * Default: 0.95.
      */
     double r2_threshold = 0.95;
     

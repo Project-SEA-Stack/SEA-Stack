@@ -44,11 +44,28 @@
 #include <algorithm>
 #include <stdexcept>
 #include <sstream>
+#include <string>
 
 namespace {
 
 constexpr double kDefaultDt = 0.01;
 constexpr double kKernelZeroThreshold = 1e-10;
+
+/// "K(body1 heave <- body2 pitch)": response DOF i, source DOF j.
+std::string DofPairName(const seastack::hydro::HydroData& data, int i, int j) {
+    using seastack::hydro::kDofPerBody;
+    static const char* kDofNames[] = {"surge", "sway", "heave", "roll", "pitch", "yaw"};
+    const auto& bodies = data.GetBodyInfos();
+    auto name = [&](int dof) {
+        const int b = dof / kDofPerBody;
+        const std::string body = b < static_cast<int>(bodies.size()) && !bodies[b].body_name.empty()
+                                     ? bodies[b].body_name
+                                     : "body" + std::to_string(b + 1);
+        return body + " " + kDofNames[dof % kDofPerBody];
+    };
+    return "K(" + name(i) + " <- " + name(j) + ")";
+}
+
 constexpr double kFallbackDt = 0.001;
 
 }  // namespace
@@ -100,7 +117,12 @@ void RadiationStateSpaceComponent::InitializeFromRirf(const HydroData& file_info
     dof_pair_models_.reserve(num_dofs_ * num_dofs_);
 
     int fitted_count = 0;
-    int skipped_count = 0;
+    zero_kernel_count_ = 0;
+    failed_fit_count_ = 0;
+    below_threshold_count_ = 0;
+    omitted_state_count_ = 0;
+    double worst_r2 = 2.0;
+    std::string worst_pair;
 
     // Iterate over all DOF pairs (i,j)
     for (int i = 0; i < num_dofs_; ++i) {
@@ -117,25 +139,42 @@ void RadiationStateSpaceComponent::InitializeFromRirf(const HydroData& file_info
                 K(step) = file_info.GetRIRFVal(body_i, row_dof, col, step);
             }
 
-            // Skip if kernel is essentially zero (no coupling)
+            // A zero kernel has no coupling and needs no model (not a failed fit).
             const double K_norm = K.norm();
             if (K_norm < kKernelZeroThreshold) {
-                ++skipped_count;
+                ++zero_kernel_count_;
                 continue;
             }
 
-            // Fit the kernel
             StateSpaceFitResult result = fitter.FitKernel(K, dt);
+            const std::string pair = DofPairName(file_info, i, j);
 
-            // Skip if fit failed
             if (!result.IsValid()) {
-                ++skipped_count;
+                ++failed_fit_count_;
+                LOG_WARNING("State-space radiation: no fit selected for kernel " << pair
+                            << " (norm " << K_norm << "); this radiation term is omitted.");
                 continue;
             }
 
-            // Create model from fit result
             RadiationStateSpaceModel model = RadiationStateSpaceModel::FromFitResult(result);
             model.Reset();
+            omitted_state_count_ += result.order - model.total_states();
+            if (model.total_states() == 0) {
+                ++failed_fit_count_;
+                LOG_WARNING("State-space radiation: every mode of the fit for kernel " << pair
+                            << " is unstable or unpaired; this radiation term is omitted.");
+                continue;
+            }
+            if (result.r2 < options_.r2_threshold) {
+                ++below_threshold_count_;
+                LOG_WARNING("State-space radiation: kernel " << pair << " best fit R^2 = " << result.r2
+                            << " at order " << result.order << " (max_order " << options_.max_order
+                            << ") is below r2_threshold " << options_.r2_threshold << "; the fit is used.");
+            }
+            if (result.r2 < worst_r2) {
+                worst_r2 = result.r2;
+                worst_pair = pair;
+            }
 
             // Store the model
             DofPairModel dof_model;
@@ -154,13 +193,15 @@ void RadiationStateSpaceComponent::InitializeFromRirf(const HydroData& file_info
         std::ostringstream oss;
         oss << "[RadiationStateSpaceComponent] Initialized: "
             << num_bodies_ << " bodies (" << num_dofs_ << " DOFs), "
-            << fitted_count << " pairs fitted, "
-            << skipped_count << " skipped, "
-            << total_modes() << " total modes";
+            << fitted_count << " kernels fitted, "
+            << zero_kernel_count_ << " zero, "
+            << failed_fit_count_ << " without a retained model, "
+            << total_modes() << " modes (" << omitted_state_count_ << " unstable or unpaired states omitted)";
         if (fitted_count > 0) {
-            oss << ", R² range: [" << min_r2() << ", " << max_r2() << "]";
+            oss << ", R² range: [" << min_r2() << ", " << max_r2() << "] (lowest " << worst_pair << "), "
+                << below_threshold_count_ << " below r2_threshold " << options_.r2_threshold;
         }
-        LOG_DEBUG(oss.str());
+        LOG_INFO(oss.str());
     }
 }
 
@@ -279,4 +320,3 @@ double RadiationStateSpaceComponent::max_r2() const {
 }
 
 }  // namespace seastack::hydro
-

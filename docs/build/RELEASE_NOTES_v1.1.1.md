@@ -1,0 +1,231 @@
+# SEA-Stack v1.1.1 release notes
+
+**Release date:** to be confirmed. Changes since v1.1.0 (17 November 2026).
+The v1.1.0 notes are unchanged:
+[RELEASE_NOTES_v1.1.md](RELEASE_NOTES_v1.1.md).
+
+v1.1.1 is a correctness release. It adds no new features. It corrects
+defects that could give wrong results or report a failed run as a success,
+and it stops a run before the first time step when an input cannot be used
+as requested. The conditions for reassessing earlier results are listed below.
+
+## Results-affecting corrections
+
+Results from v1.1.0 or earlier may need to be reassessed if the conditions
+below applied.
+
+- **Native hydraulic PTO motor efficiency.** `RectifiedHydraulicPTO` used the
+  pump form of volumetric efficiency for its motor: it drew
+  `Q = D*omega*vol_efficiency` instead of `Q = D*omega/vol_efficiency`. The
+  motor's overall efficiency was therefore `mech_efficiency/vol_efficiency`
+  instead of `vol_efficiency*mech_efficiency`, and it created energy whenever
+  `vol_efficiency < mech_efficiency`. Torque is unchanged. On the RM3
+  linear-versus-hydraulic comparison (irregular waves, seed 42,
+  `mech_efficiency` 0.85, `vol_efficiency` 0.90, means after 45 s):
+
+  | Quantity | v1.1.0 | v1.1.1 | Change |
+  |---|---:|---:|---:|
+  | Mean electrical power | 104.4 kW | 84.6 kW | −19.0% |
+  | Mean mechanical power absorbed | 164.5 kW | 166.1 kW | +1.0% |
+  | Mean motor speed | 129.1 rad/s | 115.7 rad/s | −10.3% |
+  | Mean HP / LP pressure | 31.7 / 9.9 MPa | 29.3 / 9.6 MPa | |
+
+  The RM3 hydraulic demo uses the same efficiencies and is affected in the
+  same way; it was not quantified separately. Cases with
+  `vol_efficiency = 1` are unchanged. External PTO modules, including the
+  Python hydraulic examples, do not use this motor and are unchanged.
+  Reassess electrical power, energy, motor speed and pressure results from
+  any native hydraulic PTO with `vol_efficiency < 1`.
+
+- **Hydrodynamic body association.** Each hydrodynamic body is now bound to
+  its BEM body by its `bodyN` name: its coupled coefficient blocks, its model
+  body, its force callback and its per-body settings. v1.1.0 used the order
+  of `hydrodynamics.bodies` for the BEM data and settings, but the name for
+  the force callback. If that list was not in `body1`, `body2`, ... order,
+  forces and coefficients were applied to the wrong bodies. On RM3 with the
+  two bodies listed in reverse, v1.1.0 diverged at 4.45 s; v1.1.1 reproduces
+  the canonical result exactly. Cases listed in canonical order are
+  unchanged: RM3, F3OF, 5SA, the trimaran and the crane give bit-identical
+  histories. Reassess multibody results whose hydro YAML did not list the
+  bodies in `body1..bodyN` order. See
+  [Hydrodynamic bodies and BEM numbering](../usage/EXAMPLE_WORKFLOWS.md#hydrodynamic-bodies-and-bem-numbering).
+
+- **Requested hydrodynamics that could not be loaded.** If the hydro YAML
+  named in the setup was missing, or its BEM file could not be read or set
+  up, v1.1.0 logged a message, ran without hydrodynamics and exited 0. A
+  floating body then fell freely: in the RM3 example, the float reached
+  −1962 m after 20 s, compared with −1.47 m with hydrodynamics. v1.1.1 stops
+  before the first step, names the file and exits with an error. Discard
+  v1.1.0 results whose log reports "Hydro file not found" or "Failed to setup
+  hydrodynamic forces". A case without a `hydro_file` still runs without
+  hydrodynamics, as before.
+
+- **Detailed output with decimation.** With `output.level: detailed` and
+  `decimation` greater than 1, v1.1.0 recorded hydrodynamic force components
+  at every step but the time base only at output steps. Writing the results
+  then failed, leaving a partial file without hydrodynamic forces, PTO
+  metrics or run metadata. v1.1.1 records every synchronized channel on the
+  same output steps, and the file is complete. Each decimated channel equals
+  the corresponding samples of the full-rate output. Output at decimation 1
+  is unchanged.
+
+- **Excitation ramp shape (`waves.ramp_type`).** v1.1.0 read `ramp_type` but
+  did not use it: frequency-domain excitation always ramped with a half
+  cosine and IRF convolution excitation always ramped linearly. v1.1.1 applies
+  an explicit `linear` or `cosine` to the excitation of either method and to
+  the nonlinear Froude-Krylov force. Without `ramp_type` each method keeps its
+  default, and results are unchanged. Affected cases set `linear` with
+  frequency-domain excitation, or `cosine` with IRF excitation. IRF excitation
+  is the automatic choice for long-crested irregular seas, including
+  `eta_file` imports. On RM3 (PTO energy at the end of the run):
+
+  | Case | Ramp | v1.1.0 | v1.1.1 | Change |
+  |---|---|---:|---:|---:|
+  | Regular waves, `ramp_type: linear`, 30 s | 10 s | 3877 kJ | 3773 kJ | −2.7% |
+  | Irregular waves, `ramp_type: cosine`, 80 s | 60 s | 3231 kJ | 3436 kJ | +6.4% |
+  | `rm3/mooring` demo as shipped, 40 s | 40 s | 635.0 kJ | 628.6 kJ | −1.0% |
+
+  In the irregular case, mean PTO power
+  from 60 s to 80 s differs by 0.3% and float heave by at most 6 mm. The
+  `rm3/mooring` demo sets `ramp_type: cosine` and runs entirely within its
+  40 s ramp. Its PTO force changes by up to 15% of the peak value, mooring
+  line tension by up to 4% and float heave by up to 76 mm. For inputs written
+  by `features/MHKiT_writer.py`, check the emitted shape and duration and the
+  resolved excitation method. Both DFT and table imports of a long-crested
+  irregular record can use IRF excitation. Reassess start-up
+  and short-duration results from cases with an explicit `ramp_type` that
+  differs from the method's default. Discard the ramp period, as usual, when
+  assessing steady-state results.
+
+- **Truncated radiation kernels.** With a positive radiation
+  `truncation_time`, v1.1.0 computed the trapezoid weights on the full RIRF
+  grid and then discarded the later samples. The last retained sample
+  therefore kept a full-interval weight instead of a half-interval weight. For
+  a unit kernel on τ = 0, 1, 2, 3 s truncated at 2 s, the integral was 2.5
+  instead of 2.0. v1.1.1 computes the weights on the retained grid. The
+  convolution changes by K(T)·Δτ/2 times the velocity at lag T, so the effect
+  is small when the kernel has decayed by T. On RM3 (Δτ = 0.01 s, truncation at 10 s), PTO
+  power changes by less than 1e-6 of its peak value and body positions by
+  less than 1e-7 m. Zero or omitted `truncation_time` retains the full grid
+  and its original quadrature weights.
+
+- **Narrow directional spreading (cos-2s, `s` > 169).** Above `s` = 169,
+  v1.1.0 replaced the cos-2s normalisation constant with an approximation
+  twice its true value. The sea-state variance was therefore nearly doubled
+  and wave heights increased by a factor of about √2. v1.1.1 evaluates the
+  same normalisation for all `s`. On the Wigley spreading case with `s` = 200,
+  the standard deviation of heave falls from 1.120 m to 0.792 m (factor
+  0.707). Cases with `s` ≤ 169, including every shipped demo, are unchanged
+  to the last bit. Reassess results from cases with `s` > 169.
+
+## Changes that can stop a previously running case
+
+These inputs produce errors that name the parameter, body or dataset.
+
+- Hydrodynamic bodies: a duplicate or out-of-range `bodyN`, a name with no
+  model body, bodies on different BEM files, or a body set that does not
+  cover every body in a multibody BEM file. Bodies without hydrodynamics
+  belong only in the model YAML.
+- BEM files: a dataset with the wrong rank or shape, a scalar holding more
+  than one value, an unreadable numeric string, block metadata that
+  contradicts the `bodyN` group, a time vector with fewer than two samples or
+  not increasing, or body time grids that differ where a method uses a
+  shared grid.
+- Hydro YAML: a body entry without a name, or an empty `h5_file`.
+- Hydro YAML: `include_radiation: false` or `include_excitation: false` on a
+  body. v1.1.0 accepted both and ignored them; radiation and excitation were
+  always included. Radiation couples all bodies through the BEM coefficients
+  and cannot be switched off for one body. Remove the key. `true` is still
+  accepted. The parser also recognises `yes`/`no` and `1`/`0` as booleans.
+- Hydro YAML: a `waves.ramp_type` other than `linear` or `cosine` (v1.1.0
+  ignored it).
+- Radiation: a negative or non-numeric `truncation_time`; a `truncation_time`
+  shorter than the first RIRF time step, which would keep a single sample;
+  and positive `truncation_time` with `method: state_space`. State-space radiation
+  always fits the full kernel, and v1.1.0 ignored the setting.
+- State-space radiation: an `r2_threshold` that is not a number in (0, 1].
+  v1.1.0 replaced it silently with 0.95.
+- Output: a results file that cannot be created or written.
+- Native hydraulic PTO: non-finite or out-of-range parameters. Efficiencies
+  must be in (0, 1], sizes, pressures, inertia and smoothing positive,
+  damping non-negative, and `num_substeps` at least 1. Zero damping and
+  starting at rest remain valid.
+
+## Other fixes
+
+- Campaigns: a failed cell has no power, and no annual energy estimate is
+  written when any cell failed. A missing or unreadable hydro template stops
+  the campaign. A campaign file in the base case directory (`case: .`) now
+  finds the model's geometry.
+- The force callback no longer depends on the Chrono body names; it uses the
+  BEM body order.
+- State-space radiation reports its fit. The start-up log gives the number
+  of kernels fitted, the number classified as zero, the number without a
+  retained model, the fit R² range and the kernel with the lowest R². A warning names each
+  kernel whose best fit is below `r2_threshold`, and each non-zero kernel
+  without a retained model, whose term is omitted as in v1.1.0. The fitted models
+  and results are unchanged. `r2_threshold` sets only which fits are reported:
+  the fitter keeps the best fit up to `max_order`, as before.
+
+## Testing
+
+- The regression comparison now checks histories on the reference time grid:
+  every sample present, finite and increasing, with errors reported in
+  physical units (RMS and maximum). A truncated or empty history no longer
+  passes, and numerical checks no longer depend on the plotting libraries.
+- Duplicate regression sweeps were removed. CTest labels select test suites
+  exactly, and every test has a time limit.
+- New tests cover body association, the complete-body-set check, BEM dataset
+  validation, decimated detailed output, failure handling in single runs and
+  campaigns, the hydraulic motor efficiency definitions, and an
+  energy-balance check of the hydraulic PTO. Further tests cover the ramp
+  shapes and how they are applied by each excitation method, truncated RIRF
+  quadrature, cos-2s normalisation and variance for narrow spreading,
+  state-space fit reporting, and the validation of the hydrodynamic settings
+  above.
+
+## Known issues and limitations
+
+- **Native hydraulic PTO accumulator clamping.** Each accumulator's oil
+  volume is clamped to its physical range, but the opposite side still
+  receives the full flow. When the LP accumulator empties, oil and stored
+  gas energy are created that no flow supplied. Both accumulators start
+  empty, at precharge pressure, so this is largest during start-up. On the
+  RM3 comparison the created energy is 9.4% of the mechanical input over the
+  first 60 s, and 1.5% of the mechanical input (3% of the electrical output)
+  after 45 s. It does not decrease with smaller time steps or more
+  sub-steps. Discard the accumulator charge-up period when assessing power.
+- **Native hydraulic PTO reverse pressure.** When the HP pressure falls below
+  the LP pressure, the motor uses the same equations rather than acting as a
+  pump, and the PTO force acts along the motion. On the RM3 comparison this
+  occurs for 0.34 s in 60 s and returns less than 3 J to the WEC.
+- **Joint reaction loads and thread count.** Results can differ slightly
+  with the OpenMP thread count. On RM3 regular waves, joint reaction torques
+  differ by up to 0.17% of their peak between one thread and the default,
+  while body positions agree to within 5e-9 m. v1.1.0 behaves identically.
+  Compare runs at the same `OMP_NUM_THREADS`.
+- **Displayed ramp.** The GUI water surface and the recorded incident
+  elevation (`/events/waves/free_surface_eta`) ramp spectral and DFT-imported
+  waves with a half cosine and eta-table waves linearly, whatever ramp the
+  excitation uses. The recorded trace is a display quantity at the origin;
+  a replay cannot infer the force ramp from it. Neither the renderer nor the
+  recorder feeds elevation back into the solver. Frequency-domain excitation
+  scales the instantaneous force once; IRF excitation scales each elevation
+  sample at its own time before convolution. Nonlinear FK uses the physical
+  ramp for both pressure and its linear subtraction; see the
+  [force formulation](../theory/NONLINEAR_FROUDE_KRYLOV.md).
+- **State-space radiation on the crane demo.** The crane vessel's state-space
+  fit (`max_order: 8`, `max_hankel_size: 100`) retains no model for 18 of
+  its 36 kernels, and 8 more are below its `r2_threshold` of 0.90. These are
+  cross-couplings. Each kernel norm is below 1.4% of the geometric
+  mean of the two corresponding diagonal kernel norms. Neither that ratio nor
+  R² alone bounds the error in coupled loads or motions. All diagonal kernels
+  and the strong surge-pitch and sway-roll couplings are fitted within the
+  threshold. v1.1.0 omitted the same terms without reporting them. On the IEA
+  sphere demos, only the yaw-yaw kernel is below the 0.99 threshold
+  (R² = 0.912).
+- **Chrono builds require HydroIO.** A build with `SEASTACK_ENABLE_CHRONO=ON`
+  and `SEASTACK_ENABLE_HYDRO_IO=OFF` does not compile, as in v1.1.0. Builds
+  without Chrono can omit HydroIO.
+- The known issues listed in the v1.1.0 notes that are not addressed above
+  still apply.

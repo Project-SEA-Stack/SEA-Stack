@@ -147,6 +147,12 @@ class HydroSystem {
         ThrowIfModelConstructed("SetExcitationInterpolation");
         config_.excitation_interpolation = interp;
     }
+    /// Ramp shape for excitation and nonlinear Froude-Krylov. Without a call,
+    /// frequency-domain excitation ramps with a cosine and IRF excitation linearly.
+    void SetExcitationRampShape(seastack::hydro::RampShape shape) {
+        ThrowIfModelConstructed("SetExcitationRampShape");
+        config_.excitation_ramp_shape = shape;
+    }
 
     void SetRadiationTruncationTime(double seconds) {
         ThrowIfModelConstructed("SetRadiationTruncationTime");

@@ -116,7 +116,7 @@ class LinearDirectionalWaveField : public WaveBase {
     void SetRampDuration(double seconds) override { ramp_duration_ = seconds; }
     double GetRampDuration() const override { return ramp_duration_; }
 
-    /// Cosine envelope matching ExcitationComponent (frequency-domain excitation ramp),
+    /// Cosine display ramp for discrete wave components,
     /// times the amplitude envelope e(t).
     double GetExcitationRampForVisualization(double time) const override;
 

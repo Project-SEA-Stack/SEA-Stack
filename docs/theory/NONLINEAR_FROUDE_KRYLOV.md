@@ -104,15 +104,24 @@ vertices dominates.
   \qquad \mathbf{k}_i = k_i(\cos\beta_i, \sin\beta_i).$$
 
   - $r(t)$ is the excitation ramp, with the same shape as the excitation
-    component it corrects: $\tfrac12(1-\cos(\pi t/T_r))$ for
-    frequency-domain excitation, $t/T_r$ for excitation IRF convolution, and 1
-    for $t \ge T_r$. The IRF component ramps $\eta(t-\tau)$ inside the
-    convolution, while NL FK applies $r(t)$; the two differ only during the
-    ramp.
+    component it corrects: `waves.ramp_type` (`linear` or `cosine`) when it is
+    given; otherwise $\tfrac12(1-\cos(\pi t/T_r))$ for frequency-domain
+    excitation and $t/T_r$ for excitation IRF convolution. $r = 1$ for
+    $t \ge T_r$. The IRF component ramps $\eta(t-\tau)$ inside the
+    convolution. Frequency-domain excitation instead multiplies the
+    instantaneous transfer-function force by $r(t)$. These two start-up
+    conventions need not give identical force histories while the IRF
+    contains samples from the ramp.
   - **The ramp is applied to both $\eta$ and the wave pressure**, so clipping,
     pressure and the subtracted linear FK all follow the same envelope as the
     BEM excitation. (`WaveBase::GetElevation` itself stays unramped; the
-    component applies $r(t)$.)
+    component applies $r(t)$.) For Airy–Wheeler pressure, the ramped surface
+    determines wetted geometry and stretching depth. The incident pressure
+    head evaluated at that depth has unscaled amplitude; the pressure integral
+    uses $r(t)$ times that head. The static pressure is not multiplied by the
+    ramp. The mean-surface linear FK load is scaled once at the current time
+    and subtracted from the pressure integral. Neither term uses the display
+    elevation, and the resulting force is not ramped again.
 - **Pressure:** gauge pressure, zero at the free surface. Static part
   $-\rho g z$.
 

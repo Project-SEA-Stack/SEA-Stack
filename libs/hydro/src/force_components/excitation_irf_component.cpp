@@ -81,11 +81,13 @@ ExcitationIrfComponent::ExcitationIrfComponent(
     std::shared_ptr<WaveBase> waves,
     int num_bodies,
     double truncation_time,
-    double ramp_duration)
+    double ramp_duration,
+    RampShape ramp_shape)
     : data_(data),
       waves_(std::move(waves)),
       num_bodies_(num_bodies),
-      ramp_duration_(ramp_duration) {
+      ramp_duration_(ramp_duration),
+      ramp_shape_(ramp_shape) {
 
     if (!waves_) {
         throw std::invalid_argument(
@@ -443,11 +445,7 @@ void ExcitationIrfComponent::ComputeLayered(const SystemState& state, double tim
 }
 
 double ExcitationIrfComponent::RampFactor(double t) const {
-    if (ramp_duration_ <= 0.0 || t >= ramp_duration_)
-        return 1.0;
-    if (t <= 0.0)
-        return 0.0;
-    return t / ramp_duration_;
+    return seastack::hydro::RampFactor(ramp_shape_, t, ramp_duration_);
 }
 
 }  // namespace seastack::hydro

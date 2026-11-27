@@ -19,6 +19,7 @@
 #include <seastack/hydro/hydro_model_builder.h>
 
 #include <array>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -39,6 +40,8 @@ struct HydroSystemConfig {
         seastack::hydro::ExcitationMethod::kAuto;
     seastack::hydro::ExcitationInterpolation excitation_interpolation =
         seastack::hydro::ExcitationInterpolation::kCartesian;
+    /// Excitation ramp shape; unset keeps the excitation method's default.
+    std::optional<seastack::hydro::RampShape> excitation_ramp_shape;
 
     // Radiation
     double radiation_truncation_time = 0.0;

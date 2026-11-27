@@ -244,6 +244,15 @@ double ParseDouble(const std::string& str, double default_val = 0.0) {
  * @param default_val Default value if parsing fails
  * @return Parsed boolean value
  */
+/// Parse true/false (also yes/no, 1/0); throw naming `what` for anything else.
+bool ParseStrictBool(const std::string& token, const std::string& what) {
+    std::string lower = StripMatchingQuotes(Trim(token));
+    std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
+    if (lower == "true" || lower == "yes" || lower == "1") return true;
+    if (lower == "false" || lower == "no" || lower == "0") return false;
+    throw std::runtime_error(what + " must be true or false; got \"" + token + "\"");
+}
+
 bool ParseBool(const std::string& str, bool default_val = true) {
     std::string lower = str;
     std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
@@ -674,7 +683,12 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
                     if (key == "method") {
                         data.radiation_method = value;
                     } else if (key == "truncation_time") {
-                        data.radiation_truncation_time = ParseDouble(value, 0.0);
+                        const std::string what = Location(hydro_file_path, line_number) +
+                                                 "radiation.truncation_time";
+                        data.radiation_truncation_time = ParseStrictDouble(value, what);
+                        if (data.radiation_truncation_time < 0.0) {
+                            throw std::runtime_error(what + " must be >= 0 (0 = full kernel); got " + value);
+                        }
                     } else if (key == "frequency_tolerance") {
                         data.radiation_frequency_tolerance =
                             ParseDouble(value, data.radiation_frequency_tolerance);
@@ -736,7 +750,12 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
                                         << value << "\"; using default");
                         }
                     } else if (key == "r2_threshold") {
-                        data.ss_r2_threshold = ParseDouble(value, data.ss_r2_threshold);
+                        const std::string what = Location(hydro_file_path, line_number) +
+                                                 "radiation.state_space.r2_threshold";
+                        data.ss_r2_threshold = ParseStrictDouble(value, what);
+                        if (!(data.ss_r2_threshold > 0.0 && data.ss_r2_threshold <= 1.0)) {
+                            throw std::runtime_error(what + " must be in (0, 1]; got " + value);
+                        }
                     } else if (key == "max_hankel_size") {
                         try { data.ss_max_hankel_size = std::stoi(value); }
                         catch (const std::exception&) {
@@ -855,9 +874,13 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
                                                         "hydrostatics and Froude-Krylov."
                                                       : "Use wave_pressure: airy_wheeler or long_wave."));
                     } else if (key == "include_excitation") {
-                        current_body.include_excitation = ParseBool(value, true);
+                        current_body.include_excitation = ParseStrictBool(
+                            value, Location(hydro_file_path, line_number) + "body '" +
+                                       current_body.name + "': include_excitation");
                     } else if (key == "include_radiation") {
-                        current_body.include_radiation = ParseBool(value, true);
+                        current_body.include_radiation = ParseStrictBool(
+                            value, Location(hydro_file_path, line_number) + "body '" +
+                                       current_body.name + "': include_radiation");
                     } else if (key == "linear_damping" || key == "quadratic_damping") {
                         // Per-DOF hull damping [surge, sway, heave, roll, pitch, yaw], either
                         // inline "[a, b, c, d, e, f]" or as six "- value" lines. Anything else
@@ -1145,7 +1168,14 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
                     } else if (!in_period_block && key_lower == "method") {
                         data.waves.method = value;
                     } else if (!in_period_block && key_lower == "ramp_type") {
-                        data.waves.ramp_type = value;
+                        std::string shape = value;
+                        std::transform(shape.begin(), shape.end(), shape.begin(), ::tolower);
+                        if (shape != "linear" && shape != "cosine") {
+                            throw std::runtime_error(Location(hydro_file_path, line_number) +
+                                                     "waves.ramp_type must be 'linear' or 'cosine'; got \"" +
+                                                     value + "\"");
+                        }
+                        data.waves.ramp_type = shape;
                     } else if (!in_period_block && key_lower == "ramp_duration") {
                         data.waves.ramp_duration = ParseDouble(value, 0.0);
                     } else if (!in_period_block && key_lower == "frequency_min") {

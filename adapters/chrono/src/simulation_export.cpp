@@ -1984,8 +1984,8 @@ void SimulationExporter::Finalize() {
             g_waves.WriteAttribute("free_surface_eta.location", std::string("x = 0, y = 0"));
             g_waves.WriteAttribute("free_surface_eta.time", std::string("/results/time/time"));
             g_waves.WriteAttribute("free_surface_eta.description",
-                std::string("Incident elevation as applied: excitation ramp, amplitude envelope and "
-                            "crossfade weights included"));
+                std::string("Incident elevation at the origin with the wave field's display ramp, "
+                            "amplitude envelope and crossfade weights; the excitation ramp can differ"));
         } else if (!impl_->incident_eta.empty()) {
             LOG_WARNING("Incident elevation not written (/events/waves/free_surface_eta): "
                         << impl_->incident_eta.size() << " samples for " << impl_->time.size() << " times.");
@@ -2263,5 +2263,4 @@ void SimulationExporter::GetTotalPtoPowerSeries(std::vector<double>& time_s,
 #endif // SEASTACK_HAVE_HYDRO_IO
 
 } // namespace seastack::chrono
-
 

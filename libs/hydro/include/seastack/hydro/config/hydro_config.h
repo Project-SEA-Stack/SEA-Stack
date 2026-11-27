@@ -124,8 +124,9 @@ struct WaveSettings {
     /// tokens → DFT + LinearDirectionalWaveField; `irf_convolution` (or `irf`)
     /// → EtaTableWaveField (IRF excitation uses tabulated η). Ignored if no eta_file.
     std::string method;
-    // Excitation ramp shape: "linear" (default) or "cosine" (WEC-Sim convention)
-    std::string ramp_type    = "linear";
+    // Excitation ramp shape: "linear" or "cosine". Empty: each excitation
+    // method keeps its default (frequency-domain cosine, IRF linear; ramp.h).
+    std::string ramp_type;
     double ramp_duration     = 0.0;   // Ramp duration [s]; 0 = no ramp (overrides function param if > 0)
     double frequency_min  = 0.0;   // [Hz]; 0 = auto (ComponentSampler derives from Tp)
     double frequency_max  = 0.0;   // [Hz]; 0 = auto

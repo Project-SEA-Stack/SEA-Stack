@@ -1300,8 +1300,8 @@ SingleRunResult RunSingleCase(const SingleRunConfig& config) {
         // -----------------------------------------------------------------
         // 6. Run simulation
         // -----------------------------------------------------------------
-        // Incident elevation at the origin as the physics applies it (excitation
-        // ramp, envelope, crossfade weights), kept for /events/waves.
+        // Display elevation at the origin (wave-field ramp, envelope and
+        // crossfade weights), kept for /events/waves.
         const std::shared_ptr<WaveBase> incident_wave = hydro_forces ? hydro_forces->GetWave() : nullptr;
         auto record_incident_elevation = [&exporter, &system, &incident_wave]() {
             if (exporter && incident_wave && exporter->LastStepWasRecorded()) {

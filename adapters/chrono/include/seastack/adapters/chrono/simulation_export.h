@@ -336,9 +336,9 @@ class SimulationExporter {
     /**
      * @brief Record the incident elevation at the origin (x = y = 0) [m] for this step.
      *
-     * Call once per simulation step after RecordStep, with every factor the
-     * physics applies (excitation ramp, amplitude envelope, crossfade
-     * weights). Kept only when the step was recorded, so it is sampled at
+     * Call after RecordStep with the wave field's display ramp, amplitude
+     * envelope and crossfade weights. The display ramp can differ from the
+     * excitation ramp. Kept only when the step was recorded, so it is sampled at
      * /results/time/time; written only if the sea changed (AddWaveChange).
      */
     void RecordIncidentElevation(double eta_m);
@@ -376,4 +376,3 @@ class SimulationExporter {
 } // namespace seastack::chrono
 
 #endif // SEASTACK_ADAPTERS_CHRONO_SIMULATION_EXPORT_H
-

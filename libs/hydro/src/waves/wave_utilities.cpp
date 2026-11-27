@@ -386,13 +386,15 @@ Eigen::VectorXd GetWidthArray(const Eigen::VectorXd& input_array) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 double Cos2sNormalization(double s) {
-    // C_s = Gamma(s+1) / (2*sqrt(pi)*Gamma(s+0.5))
+    // C_s = Gamma(s+1) / (2*sqrt(pi)*Gamma(s+0.5)), so that the integral of
+    // C_s cos^(2s)((theta - theta_mean)/2) over one turn is 1.
     //
-    // Guard: tgamma overflows for large s (s > ~170). For very large s the
-    // spreading is effectively a delta function; return the limit analytically.
+    // tgamma overflows for s + 1 > ~170; there the same ratio is evaluated
+    // through lgamma, which keeps C_s continuous (C_s -> sqrt(s)/(2 sqrt(pi))
+    // as s grows).
     constexpr double kMaxSafeGammaArg = 170.0;
     if (s + 1.0 > kMaxSafeGammaArg) {
-        return std::sqrt(s / M_PI);  // Stirling approximation for large s
+        return std::exp(std::lgamma(s + 1.0) - std::lgamma(s + 0.5)) / (2.0 * std::sqrt(M_PI));
     }
     return std::tgamma(s + 1.0) / (2.0 * std::sqrt(M_PI) * std::tgamma(s + 0.5));
 }

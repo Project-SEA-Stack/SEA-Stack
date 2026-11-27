@@ -122,11 +122,27 @@ def check_sources(root, exe):
         ("empty-name", "hydro", "name: body2", "name:", "nonempty name"),
         ("empty-file", "hydro", "h5_file: ../assets/hydroData/rm3.h5", "h5_file:", "empty h5_file"),
         ("unmatched", "model", ": body2", ": plate", "not found in Chrono"),
+        ("no-radiation", "hydro", "name: body2", "name: body2\n      include_radiation: false",
+         "body 'body2': include_radiation: false is not supported"),
+        ("no-excitation", "hydro", "name: body1", "name: body1\n      include_excitation: false",
+         "body 'body1': include_excitation: false is not supported"),
+        ("ramp-shape", "hydro", "type: regular", "type: regular\n    ramp_type: tanh",
+         "waves.ramp_type must be 'linear' or 'cosine'"),
+        ("short-truncation", "hydro", "method: rirf_convolution",
+         "method: rirf_convolution\n    truncation_time: 0.001", "fewer than two RIRF samples"),
     ):
         case = prepare(root, name)
         path = next(case.glob(f"*.{suffix}.yaml"))
         path.write_text(path.read_text().replace(original, changed))
         run(exe, case, ".", "--nogui", error=diagnostic)
+
+    # Radiation truncation is defined for RIRF convolution only.
+    case = prepare(root, "ss-truncation")
+    path = next(case.glob("*.hydro.yaml"))
+    text = path.read_text()
+    path.write_text(text[:text.index("  radiation:")] +
+                    "  radiation:\n    method: state_space\n    truncation_time: 10\n")
+    run(exe, case, ".", "--nogui", error="truncation_time applies only to RIRF convolution")
 
     # Part of a coupled BEM file: body2 stays in the model as a mechanical body.
     incomplete = prepare(root, "incomplete")
@@ -193,6 +209,15 @@ def check_kernel_grids(root, exe):
     control = prepare(root, "full-grid")
     run(exe, control, ".", "--nogui")
     full = results(control)
+    zero = prepare(root, "zero-truncation")
+    path = next(zero.glob("*.hydro.yaml"))
+    path.write_text(path.read_text().replace("method: rirf_convolution",
+                                            "method: rirf_convolution\n    truncation_time: 0"))
+    run(exe, zero, ".", "--nogui")
+    explicit = results(zero)
+    assert full.keys() == explicit.keys()
+    for key in full:
+        np.testing.assert_array_equal(full[key], explicit[key], err_msg=key)
     for method in ("frequency_domain", "irf_convolution"):
         case = prepare(root, method)
         bem = case / "shorter.h5"

@@ -263,6 +263,9 @@ void HydroSystem::EnsureHydroForcesAndCoupler() {
            .WithConstantCoefficientOptions(config_.constant_coefficient_opts)
            .WithRadiationTruncationTime(config_.radiation_truncation_time)
            .WithExcitationTruncationTime(config_.excitation_truncation_time);
+    if (config_.excitation_ramp_shape) {
+        builder.WithRampShape(*config_.excitation_ramp_shape);
+    }
 
     if (!config_.linear_damping.empty()) {
         builder.WithLinearDamping(config_.linear_damping);

@@ -114,6 +114,14 @@ public:
     int total_modes() const;
     double min_r2() const;
     double max_r2() const;
+    /// Kernels below the zero threshold (no coupling; no model needed).
+    int zero_kernel_count() const { return zero_kernel_count_; }
+    /// Non-zero kernels without a stable fit; their radiation term is omitted.
+    int failed_fit_count() const { return failed_fit_count_; }
+    /// Fitted kernels whose best R^2 is below StateSpaceOptions::r2_threshold.
+    int below_threshold_count() const { return below_threshold_count_; }
+    /// States of the fitted realisations dropped as unstable or unpaired.
+    int omitted_state_count() const { return omitted_state_count_; }
 
     bool HasDiagnostics() const { return false; }
     std::vector<KernelFitDiagnostics> GetDiagnostics() const { return {}; }
@@ -124,6 +132,10 @@ private:
     StateSpaceOptions options_;
     
     std::vector<DofPairModel> dof_pair_models_;  ///< Fitted models for all DOF pairs
+    int zero_kernel_count_ = 0;
+    int failed_fit_count_ = 0;
+    int below_threshold_count_ = 0;
+    int omitted_state_count_ = 0;
     
     double prev_time_;
     bool has_prev_time_;

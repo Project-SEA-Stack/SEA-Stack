@@ -15,6 +15,9 @@
 #include <seastack/core/types.h>
 #include <seastack/hydro/hydro_data.h>
 #include <Eigen/Dense>
+#include <cmath>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace seastack::hydro {
@@ -46,6 +49,24 @@ inline std::vector<double> ComputeCbMinusCg(const HydroData& data,
         }
     }
     return cb_minus_cg;
+}
+
+/// RIRF time samples retained by a truncation time T [s]: all tau <= T.
+/// T <= 0 keeps the full kernel. Compute the quadrature widths on the
+/// returned grid, so the last retained sample has a half-interval weight.
+/// @throws std::invalid_argument if fewer than two samples would remain.
+inline Eigen::VectorXd TruncateRirfTimeVector(const Eigen::VectorXd& time_vector, double truncation_time) {
+    if (truncation_time <= 0.0) return time_vector;
+    Eigen::Index keep = 0;
+    while (keep < time_vector.size() && time_vector[keep] <= truncation_time) ++keep;
+    if (keep < 2) {
+        throw std::invalid_argument(
+            "radiation.truncation_time " + std::to_string(truncation_time) +
+            " s keeps fewer than two RIRF samples; use at least the first RIRF time step (" +
+            (time_vector.size() > 1 ? std::to_string(time_vector[1]) : std::string("n/a")) +
+            " s) or 0 for the full kernel");
+    }
+    return time_vector.head(keep);
 }
 
 /// Compute the width (trapezoidal integration weight) vector for RIRF.

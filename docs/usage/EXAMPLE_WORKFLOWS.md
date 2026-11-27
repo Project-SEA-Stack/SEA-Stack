@@ -181,7 +181,8 @@ Rules (checked at start-up; each stops the run with an explicit error):
   irf_convolution`) are rejected; use `calm_water` there.
 
 The nonlinear Froude-Krylov force ramps in with the same ramp as the
-excitation. A warning is logged if a body starts away from its BEM position
+excitation (`waves.ramp_type`, or the excitation method's default when it is
+omitted). A warning is logged if a body starts away from its BEM position
 (the subtracted linear force is phased for that position) or if it leaves
 the water completely.
 

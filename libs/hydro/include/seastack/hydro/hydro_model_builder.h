@@ -43,6 +43,7 @@
 #include <seastack/hydro/hydro_forces.h>
 #include <seastack/hydro/excitation_types.h>
 #include <seastack/hydro/radiation_types.h>
+#include <seastack/hydro/waves/ramp.h>
 #include <seastack/hydro/waves/wave_base.h>
 #include <seastack/hydro/waves/wave_component.h>
 
@@ -217,6 +218,11 @@ class HydroModelBuilder {
     /// Applied to builder-constructed waves (WithSeaState).
     HydroModelBuilder& WithRampDuration(double seconds);
 
+    /// Use this ramp shape for wave excitation and nonlinear Froude-Krylov.
+    /// Without it each excitation method keeps its default: cosine for
+    /// frequency-domain excitation, linear for IRF convolution (see ramp.h).
+    HydroModelBuilder& WithRampShape(RampShape shape);
+
     /// Add per-body linear damping: F_i = -B_lin_i * v_i.
     /// One entry per body, each with 6 DOF coefficients.
     /// Units: N·s/m (translational) or N·m·s/rad (rotational).
@@ -295,6 +301,10 @@ class HydroModelBuilder {
     double radiation_truncation_time_  = 0.0;
     double excitation_truncation_time_ = 0.0;
     double ramp_duration_              = 0.0;
+    std::optional<RampShape> ramp_shape_;  ///< Unset: per-method default
+
+    /// Ramp shape used with a resolved excitation method.
+    RampShape ExcitationRampShape(ExcitationMethod resolved) const;
     std::vector<std::array<double, 6>> linear_damping_;
     std::vector<std::array<double, 6>> quadratic_damping_;
     std::optional<Eigen::Vector3d> gravity_override_;

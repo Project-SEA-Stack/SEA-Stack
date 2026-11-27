@@ -387,6 +387,24 @@ int main() {
         TEST_NEAR(cosine.RampFactor(25.0), 1.0, 0.0, "ramp: one after T_r");
     }
 
+    // During start-up, the wetted surface, pressure and linear FK subtraction
+    // must equal those for a wave whose physical amplitude is scaled once.
+    for (const auto model : kModels) {
+        const auto mesh = MakeBox(1.0, 1.0, 1.0);
+        const Eigen::Vector3d cg = Eigen::Vector3d::Zero();
+        const auto wave = DeepWave({DeepComponent(0.4, 1.0, 0.3, 0.0)});
+        wave->SetRampDuration(20.0);  // display uses a cosine; physical ramp is linear
+        NonlinearFroudeKrylovComponent ramped({{0, mesh, model, cg}}, wave, kRho, kGravity, 20.0, RampKind::kLinear);
+        auto reference = MakeComponent(mesh, cg, model, DeepWave({DeepComponent(0.1, 1.0, 0.3, 0.0)}));
+        Evaluate(ramped, State(cg), 5.0);
+        Evaluate(reference, State(cg), 5.0);
+        TEST_NEAR((ramped.GetLastPressureForce(0) - reference.GetLastPressureForce(0)).norm(),
+                  0.0, 1e-9, "pressure uses quarter-amplitude wave");
+        TEST_NEAR((ramped.GetLastLinearFroudeKrylovForce(0) - reference.GetLastLinearFroudeKrylovForce(0)).norm(),
+                  0.0, 1e-9, "subtraction uses quarter-amplitude wave");
+        TEST_NEAR(ramped.GetLastWettedArea(0), reference.GetLastWettedArea(0), 1e-13, "ramped wetted area");
+    }
+
     // Diagnostics: half-submerged sphere wetted area ~ 2 pi R^2 in still water.
     {
         auto fk = MakeComponent(MakeUvSphere(5.0, 64, 128), Eigen::Vector3d::Zero(), Model::kAiryWheeler, nullptr);

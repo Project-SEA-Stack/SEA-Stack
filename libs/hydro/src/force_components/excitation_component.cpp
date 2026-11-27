@@ -24,12 +24,14 @@ ExcitationComponent::ExcitationComponent(
     double ramp_duration,
     std::shared_ptr<const AmplitudeEnvelope> envelope,
     std::shared_ptr<const WaveBase> wave,
-    TransferFunction transfer)
+    TransferFunction transfer,
+    RampShape ramp_shape)
     : wave_data_(std::move(wave_data)),
       excitation_re_(std::move(excitation_re)),
       excitation_im_(std::move(excitation_im)),
       num_bodies_(num_bodies),
       ramp_duration_(ramp_duration),
+      ramp_shape_(ramp_shape),
       envelope_(std::move(envelope)),
       wave_(std::move(wave)),
       transfer_(std::move(transfer)) {
@@ -118,13 +120,9 @@ void ExcitationComponent::ComputeFromTFData(const SystemState& state, double tim
         weighted_sin *= weights_.array();
     }
 
-    // Cosine ramp factor (scales only the excitation contribution, not the
+    // Ramp factor (scales only the excitation contribution, not the
     // entire accumulated force vector which already contains buoyancy, etc.)
-    double ramp = 1.0;
-    if (ramp_duration_ > 0.0 && time < ramp_duration_) {
-        ramp = (time <= 0.0) ? 0.0
-             : 0.5 * (1.0 - std::cos(M_PI * time / ramp_duration_));
-    }
+    double ramp = RampFactor(ramp_shape_, time, ramp_duration_);
     if (envelope_ && envelope_->HasChanges()) {
         ramp *= envelope_->Value(time);
     }

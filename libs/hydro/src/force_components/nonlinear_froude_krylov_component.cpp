@@ -100,10 +100,7 @@ NonlinearFroudeKrylovComponent::NonlinearFroudeKrylovComponent(std::vector<BodyS
 }
 
 double NonlinearFroudeKrylovComponent::RampFactor(double time) const {
-    if (ramp_duration_ <= 0.0 || time >= ramp_duration_) return 1.0;
-    if (time <= 0.0) return 0.0;
-    if (ramp_shape_ == RampShape::kLinear) return time / ramp_duration_;
-    return 0.5 * (1.0 - std::cos(kPi * time / ramp_duration_));
+    return seastack::hydro::RampFactor(ramp_shape_, time, ramp_duration_);
 }
 
 void NonlinearFroudeKrylovComponent::AddNewWaveComponents() {

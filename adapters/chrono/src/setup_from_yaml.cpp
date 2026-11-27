@@ -412,6 +412,23 @@ std::unique_ptr<HydroSystem> SetupHydroFromYAML(
 
     ValidateWaveExcitationForEtaImport(hydro_data);
 
+    // Per-body switches cannot be honoured: radiation couples every body
+    // through the BEM coefficients (source and response bodies), and a
+    // one-sided mask is not a defined model. Stop rather than ignore them.
+    for (const auto& body : hydro_data.bodies) {
+        if (!body.include_radiation) {
+            throw std::runtime_error(
+                "body '" + body.name + "': include_radiation: false is not supported. Radiation "
+                "couples all hydrodynamic bodies through the BEM coefficients and cannot be switched "
+                "off for one body. Remove the key; radiation is always included.");
+        }
+        if (!body.include_excitation) {
+            throw std::runtime_error(
+                "body '" + body.name + "': include_excitation: false is not supported. Remove the "
+                "key; wave excitation is always included.");
+        }
+    }
+
     double h5_water_depth = 0.0;
 #ifdef SEASTACK_HAVE_HYDRO_IO
     if (!hydro_data.waves.eta_file.empty()) {
@@ -539,6 +556,24 @@ std::unique_ptr<HydroSystem> SetupHydroFromYAML(
                     hydro_data.excitation_method + "'; using auto selection.");
             }
         }
+    }
+
+    // Ramp shape: an explicit waves.ramp_type applies to excitation and
+    // nonlinear Froude-Krylov alike; otherwise each method keeps its default.
+    if (!hydro_data.waves.ramp_type.empty()) {
+        std::string shape = hydro_data.waves.ramp_type;
+        std::transform(shape.begin(), shape.end(), shape.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (shape == "linear") {
+            hydro_system->SetExcitationRampShape(seastack::hydro::RampShape::kLinear);
+        } else if (shape == "cosine") {
+            hydro_system->SetExcitationRampShape(seastack::hydro::RampShape::kCosine);
+        } else {
+            throw std::runtime_error("waves.ramp_type must be 'linear' or 'cosine'; got '" +
+                                     hydro_data.waves.ramp_type + "'");
+        }
+        seastack::infra::cli::LogDebug(seastack::infra::cli::CreateAlignedLine(
+            "•", "Excitation Ramp", shape + " (YAML)"));
     }
 
     // ─────────────────────────────────────────────────────────────────────────

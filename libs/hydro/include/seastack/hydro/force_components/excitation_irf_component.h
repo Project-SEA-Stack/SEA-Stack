@@ -24,6 +24,7 @@
 
 #include <seastack/core/force_component.h>
 #include <seastack/core/system_state.h>
+#include <seastack/hydro/waves/ramp.h>
 #include <seastack/hydro/waves/wave_base.h>
 
 #include <Eigen/Dense>
@@ -55,12 +56,14 @@ class ExcitationIrfComponent : public IHydroForceComponent {
      * @param ramp_duration    Ramp duration [s].  0 = no ramp.
      *                         Applied per-sample inside the convolution:
      *                         eta(t-tau) *= RampFactor(t-tau).
+     * @param ramp_shape       Ramp shape (see ramp.h); linear unless set explicitly.
      */
     ExcitationIrfComponent(const HydroData& data,
                            std::shared_ptr<WaveBase> waves,
                            int num_bodies,
                            double truncation_time = 0.0,
-                           double ramp_duration = 0.0);
+                           double ramp_duration = 0.0,
+                           RampShape ramp_shape = RampShape::kLinear);
 
     HydroComponentType Type() const override { return HydroComponentType::kExcitation; }
 
@@ -77,6 +80,7 @@ class ExcitationIrfComponent : public IHydroForceComponent {
     std::shared_ptr<WaveBase> waves_;
     int num_bodies_;
     double ramp_duration_;
+    RampShape ramp_shape_;
 
     // Per-body excitation IRF data (copied once, optionally truncated).
     struct BodyIrf {
@@ -86,7 +90,7 @@ class ExcitationIrfComponent : public IHydroForceComponent {
     };
     std::vector<BodyIrf> body_irfs_;
 
-    /// Linear ramp: 0 at t<=0, 1 at t>=ramp_duration_.
+    /// Ramp r(t) of shape ramp_shape_: 0 at t<=0, 1 at t>=ramp_duration_.
     double RampFactor(double t) const;
 
     // Fast-path data for LDWF waves (precomputed from component list).

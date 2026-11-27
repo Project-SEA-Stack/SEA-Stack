@@ -250,6 +250,50 @@ static bool test_cos2s_normalization() {
     return true;
 }
 
+// Test 5b: Cos2s normalisation for narrow spreading (s > 169). Up to v1.1.0 a
+// Stirling limit twice the true C_s was used there, doubling the sea-state
+// variance; C_s must integrate to 1 and be continuous across s = 169.
+static bool test_cos2s_normalization_narrow() {
+    for (double s : {12.0, 169.0, 170.0, 200.0, 500.0}) {
+        const int N = 20000;  // midpoint rule; spectrally accurate for this periodic integrand
+        const double d_theta = 2.0 * M_PI / N;
+        double integral = 0.0;
+        for (int i = 0; i < N; ++i) {
+            integral += Cos2sSpreading(-M_PI + (i + 0.5) * d_theta, 0.0, s) * d_theta;
+        }
+        TEST_NEAR(integral, 1.0, 1e-6, "Cos2s integral for s=" + std::to_string(s));
+    }
+    // Continuity where the evaluation switches from tgamma to lgamma (s + 1 = 170).
+    const double below = Cos2sSpreading(0.0, 0.0, 169.0 - 1e-9);
+    const double above = Cos2sSpreading(0.0, 0.0, 169.0 + 1e-9);
+    TEST_NEAR(above / below, 1.0, 1e-9, "C_s continuous at s = 169");
+
+    // Sea-state variance with s = 200 matches the long-crested sea (same spectrum).
+    auto variance = [](const char* type, int n_theta) {
+        SeaStateDefinition def;
+        def.type = "irregular";
+        def.n_omega = 64;
+        def.n_theta = n_theta;
+        def.seed = 7;
+        SeaStatePartition p;
+        p.spectrum.type = "jonswap";
+        p.spectrum.Hs = 2.0;
+        p.spectrum.Tp = 8.0;
+        p.spreading.type = type;
+        p.spreading.s = 200.0;
+        def.partitions.push_back(p);
+        double m0 = 0.0;
+        for (const auto& c : ComponentSampler::Build(def)) m0 += 0.5 * c.amplitude * c.amplitude;
+        return m0;
+    };
+    const double m0_long = variance("none", 1);
+    const double m0_spread = variance("cos2s", 361);  // 1 deg bins resolve the ~8 deg spreading
+    TEST_NEAR(m0_spread / m0_long, 1.0, 1e-6, "s = 200 variance equals long-crested variance");
+
+    std::cout << "  PASSED: test_cos2s_normalization_narrow" << std::endl;
+    return true;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Test 6: LinearWaveKinematics elevation matches analytic
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1431,6 +1475,7 @@ int main() {
     run(test_sampler_directional);
     run(test_sampler_bimodal);
     run(test_cos2s_normalization);
+    run(test_cos2s_normalization_narrow);
     run(test_kinematics_elevation);
     run(test_wave_field_elevation);
     run(test_variance_conservation);

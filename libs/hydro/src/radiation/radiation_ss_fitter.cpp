@@ -48,6 +48,8 @@
 #include <unsupported/Eigen/MatrixFunctions>
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
+#include <string>
 
 namespace seastack::hydro {
 
@@ -57,8 +59,11 @@ RadiationStateSpaceFitter::RadiationStateSpaceFitter(const StateSpaceOptions& op
     if (opts_.max_order <= 0) {
         opts_.max_order = 10;  // Sensible default
     }
-    if (opts_.r2_threshold <= 0.0 || opts_.r2_threshold > 1.0) {
-        opts_.r2_threshold = 0.95;  // Sensible default
+    // The threshold does not select the order (the best fit up to max_order is
+    // kept); it sets which fits are reported as missing the target.
+    if (!std::isfinite(opts_.r2_threshold) || !(opts_.r2_threshold > 0.0) || opts_.r2_threshold > 1.0) {
+        throw std::invalid_argument("state_space.r2_threshold must be in (0, 1]; got " +
+                                    std::to_string(opts_.r2_threshold));
     }
     if (opts_.max_hankel_size < 2) {
         opts_.max_hankel_size = 200;  // Sensible default

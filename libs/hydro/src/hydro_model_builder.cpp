@@ -216,6 +216,16 @@ HydroModelBuilder& HydroModelBuilder::WithRampDuration(double seconds) {
     return *this;
 }
 
+HydroModelBuilder& HydroModelBuilder::WithRampShape(RampShape shape) {
+    ramp_shape_ = shape;
+    return *this;
+}
+
+RampShape HydroModelBuilder::ExcitationRampShape(ExcitationMethod resolved) const {
+    if (ramp_shape_) return *ramp_shape_;
+    return resolved == ExcitationMethod::kIrfConvolution ? RampShape::kLinear : RampShape::kCosine;
+}
+
 HydroModelBuilder& HydroModelBuilder::WithLinearDamping(
     const std::vector<std::array<double, 6>>& per_body) {
     linear_damping_ = per_body;
@@ -457,6 +467,13 @@ HydroModel HydroModelBuilder::Build() {
                 "convolution, not state-space radiation. Remove "
                 "WithRadiationOptions() or switch to RIRF convolution.");
         }
+        if (radiation_method_ == RadiationMethod::kStateSpace && radiation_truncation_time_ > 0.0) {
+            throw std::runtime_error(
+                "HydroModelBuilder::Build(): radiation truncation_time applies only to RIRF "
+                "convolution; state-space radiation fits the full kernel. Remove "
+                "radiation.truncation_time or switch to rirf_convolution.");
+        }
+        TruncateRirfTimeVector(rirf_time, radiation_truncation_time_);  // validate the window
     }
 
     // ── 5. Validate damping coefficient sizes ─────────────────────────
@@ -579,14 +596,11 @@ HydroModel HydroModelBuilder::Build() {
             setups.push_back({b, std::move(mesh), body_hydrostatics_[b].fk_pressure, bem_cg(b)});
         }
         // Match the ramp of the excitation it corrects (theory doc, section 4):
-        // frequency-domain excitation ramps with a half cosine, IRF excitation
-        // ramps eta linearly.
+        // the shape set by WithRampShape, else the excitation method's default.
         double fk_ramp = ramp_duration_;
         if (fk_ramp <= 0.0 && wave) fk_ramp = wave->GetRampDuration();
-        const auto ramp_shape =
-            (ResolveExcitationMethod(excitation_method_, wave.get()) == ExcitationMethod::kIrfConvolution)
-                ? NonlinearFroudeKrylovComponent::RampShape::kLinear
-                : NonlinearFroudeKrylovComponent::RampShape::kCosine;
+        const RampShape ramp_shape =
+            ExcitationRampShape(ResolveExcitationMethod(excitation_method_, wave.get()));
         components.push_back(std::make_unique<NonlinearFroudeKrylovComponent>(
             std::move(setups), still_water ? nullptr : wave, data_->GetRhoVal(), gravity, fk_ramp,
             ramp_shape));
@@ -605,23 +619,11 @@ HydroModel HydroModelBuilder::Build() {
                 std::make_unique<RadiationStateSpaceComponent>(
                     *data_, num_bodies, state_space_opts_));
         } else {
-            Eigen::VectorXd rirf_time = data_->GetRIRFTimeVector();
-            Eigen::VectorXd rirf_width = ComputeRirfWidthVector(rirf_time);
-
-            // Apply truncation
-            if (radiation_truncation_time_ > 0.0 && rirf_time.size() > 0) {
-                Eigen::Index keep = rirf_time.size();
-                for (Eigen::Index i = 0; i < rirf_time.size(); ++i) {
-                    if (rirf_time[i] > radiation_truncation_time_) {
-                        keep = i;
-                        break;
-                    }
-                }
-                if (keep < rirf_time.size()) {
-                    rirf_time  = rirf_time.head(keep).eval();
-                    rirf_width = rirf_width.head(keep).eval();
-                }
-            }
+            // Truncate first, then weight the retained grid: the last kept
+            // sample is an endpoint of the trapezoid rule (half-interval weight).
+            const Eigen::VectorXd rirf_time =
+                TruncateRirfTimeVector(data_->GetRIRFTimeVector(), radiation_truncation_time_);
+            const Eigen::VectorXd rirf_width = ComputeRirfWidthVector(rirf_time);
 
             const int rirf_steps = static_cast<int>(rirf_time.size());
             components.push_back(
@@ -660,7 +662,7 @@ HydroModel HydroModelBuilder::Build() {
             components.push_back(
                 std::make_unique<ExcitationIrfComponent>(
                     *data_, wave, num_bodies, excitation_truncation_time_,
-                    exc_ramp));
+                    exc_ramp, ExcitationRampShape(resolved)));
         } else {
             // Frequency-domain: build ExcitationComponent with owned TF
             // data when the wave exposes discrete components (preferred path).
@@ -702,7 +704,8 @@ HydroModel HydroModelBuilder::Build() {
                 components.push_back(
                     std::make_unique<ExcitationComponent>(
                         std::move(wcd), std::move(tf.re), std::move(tf.im),
-                        num_bodies, ramp, wave->GetAmplitudeEnvelope(), wave, std::move(transfer)));
+                        num_bodies, ramp, wave->GetAmplitudeEnvelope(), wave, std::move(transfer),
+                        ExcitationRampShape(resolved)));
             } else {
                 std::ostringstream oss;
                 oss << "HydroModelBuilder::Build(): frequency-domain excitation requires "

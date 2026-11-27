@@ -999,6 +999,64 @@ hydrodynamics:
     return true;
 }
 
+// Test 11b: Settings validated in v1.1.1: ramp_type, radiation truncation_time,
+// state_space r2_threshold and the per-body include_* switches.
+static std::string HydroYaml(const std::string& waves_extra, const std::string& radiation,
+                             const std::string& body_extra = "") {
+    return "hydrodynamics:\n"
+           "  bodies:\n"
+           "    - name: body1\n"
+           "      h5_file: wec.h5\n" +
+           body_extra +
+           "  waves:\n"
+           "    type: regular\n"
+           "    height: 1.0\n"
+           "    period: 6.0\n" +
+           waves_extra + radiation;
+}
+
+static bool test_v111_setting_validation() {
+    auto parse = [](const std::string& yaml, const std::string& suffix) {
+        auto path = WriteTempYaml(yaml, suffix);
+        auto data = ReadHydroYAML(path);
+        CleanupFile(path);
+        return data;
+    };
+
+    // ramp_type: omitted = empty (per-method default); explicit values lower-cased.
+    Check(parse(HydroYaml("", ""), "ramp_omitted").waves.ramp_type.empty(), "ramp_type omitted -> empty");
+    Check(parse(HydroYaml("    ramp_type: Cosine\n", ""), "ramp_cos").waves.ramp_type == "cosine",
+          "ramp_type Cosine -> cosine");
+    Check(parse(HydroYaml("    ramp_type: linear\n", ""), "ramp_lin").waves.ramp_type == "linear",
+          "ramp_type linear");
+    ExpectParseError(HydroYaml("    ramp_type: tanh\n", ""), "ramp_bad",
+                     {"waves.ramp_type must be 'linear' or 'cosine'", "tanh", ".yaml:9: "});
+
+    // radiation.truncation_time: finite and >= 0.
+    const std::string rad = "  radiation:\n    truncation_time: ";
+    Check(std::abs(parse(HydroYaml("", rad + "12.5\n"), "trunc_ok").radiation_truncation_time - 12.5) < kTol,
+          "truncation_time 12.5");
+    ExpectParseError(HydroYaml("", rad + "-1\n"), "trunc_neg", {"radiation.truncation_time", "must be >= 0"});
+    ExpectParseError(HydroYaml("", rad + "abc\n"), "trunc_nan", {"radiation.truncation_time", "not a finite number"});
+
+    // state_space.r2_threshold: (0, 1].
+    const std::string ss = "  radiation:\n    method: state_space\n    state_space:\n      r2_threshold: ";
+    Check(std::abs(parse(HydroYaml("", ss + "1.0\n"), "r2_one").ss_r2_threshold - 1.0) < kTol, "r2_threshold 1.0");
+    for (const char* bad : {"0", "-0.5", "1.01", "nan", "x"}) {
+        ExpectParseError(HydroYaml("", ss + bad + "\n"), std::string("r2_bad_") + (bad[0] == '-' ? "neg" : bad),
+                         {"radiation.state_space.r2_threshold"});
+    }
+
+    // include_* switches: booleans only (false is rejected later, at setup).
+    auto body = parse(HydroYaml("", "", "      include_radiation: false\n      include_excitation: no\n"), "incl");
+    Check(!body.bodies[0].include_radiation && !body.bodies[0].include_excitation, "include_* false parsed");
+    ExpectParseError(HydroYaml("", "", "      include_radiation: maybe\n"), "incl_bad",
+                     {"body 'body1': include_radiation must be true or false", "maybe"});
+
+    std::cout << "  PASSED: test_v111_setting_validation\n";
+    return true;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Test 12: Every shipped hydro YAML still parses
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1067,6 +1125,7 @@ int main() {
     run(test_hydrostatics_inline_and_model_check, "test_hydrostatics_inline_and_model_check");
     run(test_wetted_surface_keys,   "test_wetted_surface_keys");
     run(test_wetted_surface_waves,  "test_wetted_surface_waves");
+    run(test_v111_setting_validation, "test_v111_setting_validation");
     run(test_parse_all_shipped_yamls, "test_parse_all_shipped_yamls");
 
     std::cout << "\nResults: " << passed << " passed, " << failed << " failed.\n";

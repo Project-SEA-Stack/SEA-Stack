@@ -36,6 +36,7 @@
 #include <seastack/core/system_state.h>
 #include <seastack/hydro/config/hydro_config.h>
 #include <seastack/hydro/geometry/wetted_surface_pressure.h>
+#include <seastack/hydro/waves/ramp.h>
 #include <seastack/hydro/waves/wave_base.h>
 
 #include <Eigen/Dense>
@@ -46,11 +47,9 @@ namespace seastack::hydro {
 
 class NonlinearFroudeKrylovComponent : public IHydroForceComponent {
   public:
-    /// Shape of the start-up ramp r(t); must match the excitation component.
-    enum class RampShape {
-        kCosine,  ///< 0.5 (1 - cos(pi t / T_r)), frequency-domain excitation
-        kLinear   ///< t / T_r, excitation IRF convolution
-    };
+    /// Shape of the start-up ramp r(t) (see ramp.h); must match the excitation
+    /// component whose linear Froude-Krylov part this component replaces.
+    using RampShape = seastack::hydro::RampShape;
 
     /// One active body.
     struct BodySetup {

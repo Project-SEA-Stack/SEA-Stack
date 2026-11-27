@@ -140,7 +140,7 @@ class WaveBase {
     virtual double GetRampDuration() const { return 0.0; }
 
     /// Time-dependent factor applied to incident free-surface elevation in
-    /// visualization so the GUI matches the excitation envelope. Does not
+    /// visualization. Its start-up shape depends on the wave field. Does not
     /// change kinematic GetElevation() (used by IRF and other physics).
     /// Includes the amplitude envelope e(t); default e(t) alone (no ramp).
     virtual double GetExcitationRampForVisualization(double time) const;
