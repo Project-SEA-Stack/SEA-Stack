@@ -1,10 +1,14 @@
 #include <seastack/pto/hydraulic/hydraulic_cylinder.h>
 
+#include "parameter_checks.h"
+
 namespace seastack {
 namespace pto {
 
 HydraulicCylinder::HydraulicCylinder(const HydraulicCylinderParams& params)
-    : params_(params) {}
+    : params_(params) {
+    detail::RequirePositive("HydraulicCylinder", "piston_area", params_.piston_area);
+}
 
 double HydraulicCylinder::ComputeFlow(double piston_velocity) const {
     return params_.piston_area * piston_velocity;

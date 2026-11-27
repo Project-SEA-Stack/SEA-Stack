@@ -6,7 +6,9 @@
 
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
+#include <string>
 
 using namespace seastack::pto;
 
@@ -129,18 +131,30 @@ static void test_accumulator_clamping() {
     std::cout << "  accumulator_clamping: passed\n";
 }
 
-static void test_accumulator_invalid_params() {
-    bool caught = false;
+/// Constructs with `make()` and checks for std::invalid_argument naming `field`.
+template <typename Make>
+static void expect_rejected(Make make, const std::string& field, const std::string& label) {
+    std::string message;
     try {
-        AccumulatorParams p{};
-        p.total_volume = -1.0;
-        p.precharge_pressure = 10e6;
-        p.gamma = 1.4;
-        HydraulicAccumulator acc(p);
-    } catch (const std::invalid_argument&) {
-        caught = true;
+        make();
+    } catch (const std::invalid_argument& e) {
+        message = e.what();
     }
-    TEST_ASSERT(caught, "Invalid accumulator params throw");
+    TEST_ASSERT(message.find(field) != std::string::npos, label + " rejected, naming " + field +
+                                                              " (message: '" + message + "')");
+}
+
+static void test_accumulator_invalid_params() {
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+    auto make = [](double volume, double precharge, double gamma) {
+        return [=] { HydraulicAccumulator acc(AccumulatorParams{volume, precharge, gamma}); };
+    };
+    expect_rejected(make(-1.0, 10e6, 1.4), "total_volume", "negative total_volume");
+    expect_rejected(make(nan, 10e6, 1.4), "total_volume", "NaN total_volume");
+    expect_rejected(make(0.01, 0.0, 1.4), "precharge_pressure", "zero precharge_pressure");
+    expect_rejected(make(0.01, inf, 1.4), "precharge_pressure", "infinite precharge_pressure");
+    expect_rejected(make(0.01, 10e6, 0.0), "gamma", "zero gamma");
     std::cout << "  accumulator_invalid_params: passed\n";
 }
 
@@ -153,9 +167,9 @@ static void test_motor_flow() {
     p.vol_efficiency = 0.90;
     HydraulicMotor motor(p);
 
-    // Q = D_m * omega * eta_vol
+    // Motor draws more than its geometric flow: Q = D_m * omega / eta_vol
     double omega = 100.0;  // rad/s
-    double expected = 2e-5 * 100.0 * 0.90;
+    double expected = 2e-5 * 100.0 / 0.90;
     TEST_NEAR(motor.ComputeFlow(omega), expected, kTol, "Motor flow at omega=100");
 
     // Zero speed -> zero flow
@@ -180,6 +194,80 @@ static void test_motor_torque() {
     std::cout << "  motor_torque: passed\n";
 }
 
+// Volumetric and mechanical efficiency definitions for a motor (ISO 4391):
+// eta_vol = D_m * omega / Q and eta_mech = T / (D_m * delta_P).
+static void test_motor_efficiency_definitions() {
+    // Point from the v1.1.0 review: 0.001 m^3/rad, 100 rad/s, 10 MPa, 0.95 / 0.90.
+    HydraulicMotor motor({1.0e-3, 0.95, 0.90});
+    const double omega = 100.0;
+    const double dp = 10.0e6;
+    const double fluid_power = dp * motor.ComputeFlow(omega);
+    const double shaft_power = motor.ComputeTorque(dp) * omega;
+    TEST_NEAR(fluid_power / 1.0e6, 1.0 / 0.9, 1e-12, "Hydraulic input 1.11111 MW");
+    TEST_NEAR(shaft_power / 1.0e3, 950.0, 1e-9, "Shaft output 950 kW");
+    TEST_NEAR(shaft_power / fluid_power, 0.855, 1e-12, "Overall efficiency 0.855");
+
+    HydraulicMotor ideal({1.0e-3, 1.0, 1.0});
+    TEST_NEAR(ideal.ComputeTorque(dp) * omega, dp * ideal.ComputeFlow(omega), 1e-6,
+              "Ideal motor: shaft power equals hydraulic power");
+    TEST_NEAR(motor.ComputeFlow(0.0), 0.0, kTol, "No flow at rest");
+    TEST_NEAR(motor.ComputeTorque(0.0), 0.0, kTol, "No torque without pressure difference");
+    std::cout << "  motor_efficiency_definitions: passed\n";
+}
+
+// Over a grid of efficiencies and operating points the hydraulic input is the
+// shaft output plus leakage and friction losses, each non-negative.
+static void test_motor_loss_grid() {
+    const double d = 2.0e-5;
+    int points = 0;
+    for (double eta_v : {0.25, 0.5, 0.75, 0.9, 1.0}) {
+        for (double eta_m : {0.25, 0.5, 0.75, 0.9, 1.0}) {
+            HydraulicMotor motor({d, eta_m, eta_v});
+            for (double omega : {1.0, 100.0, 1000.0}) {
+                for (double dp : {1.0e5, 1.0e7, 4.0e7}) {
+                    const double q = motor.ComputeFlow(omega);
+                    const double t = motor.ComputeTorque(dp);
+                    const double fluid = dp * q;
+                    const double shaft = t * omega;
+                    const double leakage = dp * (q - d * omega);   // volumetric loss
+                    const double friction = (d * dp - t) * omega;  // mechanical loss
+                    TEST_ASSERT(leakage >= 0.0 && friction >= 0.0, "Losses are non-negative");
+                    TEST_ASSERT(std::abs(fluid - shaft - leakage - friction) <= 1e-12 * fluid,
+                                "Power balance closes to roundoff");
+                    TEST_ASSERT(std::abs(shaft / fluid - eta_v * eta_m) <= 1e-12,
+                                "Overall efficiency equals eta_vol * eta_mech");
+                    ++points;
+                }
+            }
+        }
+    }
+    std::cout << "  motor_loss_grid: passed (" << points << " operating points)\n";
+}
+
+static void test_motor_invalid_params() {
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    auto make = [](double d, double eta_m, double eta_v) {
+        return [=] { HydraulicMotor motor(HydraulicMotorParams{d, eta_m, eta_v}); };
+    };
+    expect_rejected(make(0.0, 0.9, 0.9), "displacement", "zero displacement");
+    expect_rejected(make(nan, 0.9, 0.9), "displacement", "NaN displacement");
+    expect_rejected(make(1e-5, 0.0, 0.9), "mech_efficiency", "zero mech_efficiency");
+    expect_rejected(make(1e-5, 1.5, 0.9), "mech_efficiency", "mech_efficiency above 1");
+    expect_rejected(make(1e-5, 0.9, 0.0), "vol_efficiency", "zero vol_efficiency");
+    expect_rejected(make(1e-5, 0.9, 1.1), "vol_efficiency", "vol_efficiency above 1");
+    expect_rejected(make(1e-5, 0.9, nan), "vol_efficiency", "NaN vol_efficiency");
+    HydraulicMotor unity({1e-5, 1.0, 1.0});  // the ideal machine is valid
+    std::cout << "  motor_invalid_params: passed\n";
+}
+
+static void test_cylinder_invalid_params() {
+    expect_rejected([] { HydraulicCylinder c(HydraulicCylinderParams{0.0}); }, "piston_area",
+                    "zero piston_area");
+    expect_rejected([] { HydraulicCylinder c(HydraulicCylinderParams{-0.01}); }, "piston_area",
+                    "negative piston_area");
+    std::cout << "  cylinder_invalid_params: passed\n";
+}
+
 static void test_motor_accessor() {
     HydraulicMotorParams p{};
     p.displacement = 1.91e-5;
@@ -198,6 +286,7 @@ int main() {
     test_cylinder_flow();
     test_cylinder_force();
     test_cylinder_accessor();
+    test_cylinder_invalid_params();
 
     test_accumulator_precharge();
     test_accumulator_pressure_volume();
@@ -208,6 +297,9 @@ int main() {
     test_motor_flow();
     test_motor_torque();
     test_motor_accessor();
+    test_motor_efficiency_definitions();
+    test_motor_loss_grid();
+    test_motor_invalid_params();
 
     test_results.Summary();
     return test_results.failed > 0 ? 1 : 0;

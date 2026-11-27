@@ -67,7 +67,9 @@ That scalar is the axial force along the TSDA returned to Chrono.
 3. **HP / LP accumulators** — gas springs set working pressures;
    volumes update from net flow into each side.
 4. **Fixed-displacement motor** — differential pressure produces motor
-   torque on the hydraulic shaft.
+   torque on the hydraulic shaft. With displacement `D` [m^3/rad] the motor
+   draws `Q = D*omega/vol_efficiency` and delivers `T = D*dp*mech_efficiency`,
+   so its overall efficiency is `vol_efficiency * mech_efficiency`.
 5. **Generator side** — inertia **J**, viscous damping **B**, and an
    optional control torque **`T_gen`** (see below) integrated with forward Euler sub-steps (`num_substeps`) per Chrono step.
 

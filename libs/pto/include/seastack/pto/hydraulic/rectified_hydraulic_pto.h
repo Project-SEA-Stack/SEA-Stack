@@ -37,10 +37,10 @@ struct RectifiedHydraulicPTOParams {
     AccumulatorParams       hp_accumulator;
     AccumulatorParams       lp_accumulator;
     HydraulicMotorParams    motor;
-    double generator_inertia;       // J [kg*m^2]
-    double generator_damping;       // B [N*m*s/rad]
-    int    num_substeps = 10;
-    double velocity_smoothing = 0.01;  // eps [m/s] — smoothing band for
+    double generator_inertia;       // J [kg*m^2], finite and > 0
+    double generator_damping;       // B [N*m*s/rad], finite and >= 0
+    int    num_substeps = 10;          // forward Euler sub-steps per call, >= 1
+    double velocity_smoothing = 0.01;  // eps [m/s], finite and > 0 — smoothing band for
                                        // check-valve bridge regularization.
                                        // Force and flow transition smoothly
                                        // within |v| < ~eps instead of jumping.
@@ -67,6 +67,8 @@ class RectifiedHydraulicPTO : public IPTOModel {
     /// @param params            PTO configuration.
     /// @param speed_controller  Optional controller for generator torque.
     ///                          If null, generator torque is zero.
+    /// @throws std::invalid_argument naming the parameter if one is out of range
+    ///         (checked here and by the component constructors).
     RectifiedHydraulicPTO(
         const RectifiedHydraulicPTOParams& params,
         std::shared_ptr<seastack::control::IController> speed_controller = nullptr);

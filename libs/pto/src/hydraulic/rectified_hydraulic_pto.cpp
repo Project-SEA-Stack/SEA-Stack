@@ -2,6 +2,8 @@
 
 #include <seastack/infra/logging.h>
 
+#include "parameter_checks.h"
+
 #include <algorithm>
 #include <cmath>
 
@@ -27,7 +29,17 @@ RectifiedHydraulicPTO::RectifiedHydraulicPTO(
       generator_inertia_(params.generator_inertia),
       generator_damping_(params.generator_damping),
       velocity_smoothing_(params.velocity_smoothing),
-      hp_precharge_pressure_(params.hp_accumulator.precharge_pressure) {}
+      hp_precharge_pressure_(params.hp_accumulator.precharge_pressure) {
+    // Component parameters are checked by the component constructors above.
+    constexpr const char* kName = "RectifiedHydraulicPTO";
+    detail::RequirePositive(kName, "generator_inertia", generator_inertia_);
+    detail::RequireNonNegative(kName, "generator_damping", generator_damping_);
+    // A zero band makes the smoothed sign 0/0 at rest.
+    detail::RequirePositive(kName, "velocity_smoothing", velocity_smoothing_);
+    if (num_substeps_ < 1) {
+        detail::RejectParameter(kName, "num_substeps", num_substeps_, ">= 1");
+    }
+}
 
 double RectifiedHydraulicPTO::ComputeForce(double /*displacement*/,
                                            double velocity,

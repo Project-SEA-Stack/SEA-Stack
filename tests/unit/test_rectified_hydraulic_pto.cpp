@@ -5,7 +5,10 @@
 
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <memory>
+#include <stdexcept>
+#include <string>
 
 using namespace seastack::pto;
 using namespace seastack::control;
@@ -167,6 +170,146 @@ static void test_energy_balance() {
     } else {
         std::cout << "  energy_balance: FAILED (see stderr above)\n";
     }
+}
+
+// ── Parameter validation ───────────────────────────────────────────
+
+static void expect_rejected(const RectifiedHydraulicPTOParams& params, const std::string& field) {
+    std::string message;
+    try {
+        RectifiedHydraulicPTO pto(params);
+    } catch (const std::invalid_argument& e) {
+        message = e.what();
+    }
+    TEST_ASSERT(message.find(field) != std::string::npos,
+                "invalid " + field + " rejected at construction (message: '" + message + "')");
+}
+
+static void test_invalid_params() {
+    const int failures_before = test_results.failed;
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    auto with = [](auto edit) {
+        auto p = make_test_params();
+        edit(p);
+        return p;
+    };
+    expect_rejected(with([](auto& p) { p.generator_inertia = 0.0; }), "generator_inertia");
+    expect_rejected(with([&](auto& p) { p.generator_inertia = nan; }), "generator_inertia");
+    expect_rejected(with([](auto& p) { p.generator_damping = -1.0; }), "generator_damping");
+    expect_rejected(with([](auto& p) { p.velocity_smoothing = 0.0; }), "velocity_smoothing");
+    expect_rejected(with([](auto& p) { p.num_substeps = 0; }), "num_substeps");
+    expect_rejected(with([](auto& p) { p.num_substeps = -3; }), "num_substeps");
+    expect_rejected(with([](auto& p) { p.motor.vol_efficiency = 1.2; }), "vol_efficiency");
+    expect_rejected(with([](auto& p) { p.cylinder.piston_area = 0.0; }), "piston_area");
+    expect_rejected(with([](auto& p) { p.lp_accumulator.total_volume = 0.0; }), "total_volume");
+    if (test_results.failed == failures_before) std::cout << "  invalid_params: passed\n";
+}
+
+// Zero damping, a start at rest and unit efficiencies remain valid.
+static void test_valid_limits() {
+    const int failures_before = test_results.failed;
+    auto params = make_test_params();
+    params.generator_damping = 0.0;
+    params.motor.mech_efficiency = 1.0;
+    params.motor.vol_efficiency = 1.0;
+    RectifiedHydraulicPTO pto(params);
+    double t = 0.0;
+    bool finite = true;
+    for (int i = 0; i < 100; ++i) {
+        t += 0.01;
+        finite = finite && std::isfinite(pto.ComputeForce(0.0, 0.0, t));
+    }
+    TEST_ASSERT(finite, "Force finite when starting and staying at rest");
+    TEST_NEAR(pto.GetDiagnostics().cylinder_force, 0.0, kTol, "No force at zero piston velocity");
+    if (test_results.failed == failures_before) std::cout << "  valid_limits: passed\n";
+}
+
+// ── First-law audit with prescribed piston motion ──────────────────
+//
+// Fluid energy delivered to the motor is the mechanical input less the change
+// in gas energy; shaft energy is the change in 0.5 J w^2 plus damping work.
+// Both follow from states and fluxes alone, independently of the motor
+// equations, so their ratio must approach eta_vol * eta_mech as the step is
+// refined. The audit window excludes accumulator clamping and reverse
+// pressure, whose treatment is unchanged.
+
+struct AuditResult {
+    double implied_efficiency;
+    bool valid_window;  // no clamping, delta_P > 0 and omega > 0 throughout
+};
+
+static double gas_energy(const AccumulatorParams& a, double oil_volume) {
+    // Work done on the gas from precharge: P0 V0^g ((V0 - V)^(1-g) - V0^(1-g)) / (g - 1)
+    const double v0 = a.total_volume;
+    return a.precharge_pressure * std::pow(v0, a.gamma) *
+           (std::pow(v0 - oil_volume, 1.0 - a.gamma) - std::pow(v0, 1.0 - a.gamma)) / (a.gamma - 1.0);
+}
+
+static AuditResult run_first_law_audit(double dt) {
+    auto params = make_test_params();
+    params.num_substeps = 1;
+    RectifiedHydraulicPTO pto(params);
+    const double window_start = 30.0, window_end = 60.0;
+    auto velocity = [](double t) {
+        return 0.3 + (t > 20.0 ? 0.1 * std::sin(2.0 * kPi * (t - 20.0) / 8.0) : 0.0);  // [m/s]
+    };
+    const double max_oil_hp = 0.99 * params.hp_accumulator.total_volume;
+    const double max_oil_lp = 0.99 * params.lp_accumulator.total_volume;
+    auto gas = [&](const PTODiagnostics& d) {
+        return gas_energy(params.hp_accumulator, d.hp_oil_volume) +
+               gas_energy(params.lp_accumulator, d.lp_oil_volume);
+    };
+    auto kinetic = [&](const PTODiagnostics& d) {
+        return 0.5 * params.generator_inertia * d.motor_speed * d.motor_speed;
+    };
+    double mech_in = 0.0, damping = 0.0, gas_start = 0.0, kinetic_start = 0.0;
+    double prev_damping_power = 0.0;
+    bool valid = true, started = false;
+    PTODiagnostics last{};
+    const long steps = std::lround(window_end / dt);
+    for (long i = 1; i <= steps; ++i) {
+        const double t = static_cast<double>(i) * dt;
+        const double v = velocity(t);
+        const double force = pto.ComputeForce(0.0, v, t);
+        last = pto.GetDiagnostics();
+        const double damping_power = params.generator_damping * last.motor_speed * last.motor_speed;
+        if (t >= window_start - 0.5 * dt) {
+            if (!started) {
+                started = true;
+                gas_start = gas(last);
+                kinetic_start = kinetic(last);
+            } else {
+                mech_in += -force * v * dt;
+                damping += 0.5 * (damping_power + prev_damping_power) * dt;
+            }
+            valid = valid && last.hp_oil_volume > 0.0 && last.hp_oil_volume < max_oil_hp &&
+                    last.lp_oil_volume > 0.0 && last.lp_oil_volume < max_oil_lp &&
+                    last.hp_pressure > last.lp_pressure && last.motor_speed > 0.0;
+        }
+        prev_damping_power = damping_power;
+    }
+    const double fluid_to_motor = mech_in - (gas(last) - gas_start);
+    const double shaft = (kinetic(last) - kinetic_start) + damping;
+    return {shaft / fluid_to_motor, valid};
+}
+
+static void test_first_law_audit() {
+    const int failures_before = test_results.failed;
+    const auto params = make_test_params();
+    const double expected = params.motor.vol_efficiency * params.motor.mech_efficiency;
+    double previous_error = 1.0;
+    for (double dt : {1e-2, 1e-3, 1e-4}) {
+        const AuditResult r = run_first_law_audit(dt);
+        const double error = std::abs(r.implied_efficiency - expected);
+        std::cout << "    dt = " << dt << " s: implied motor efficiency " << r.implied_efficiency
+                  << " (expected " << expected << ", error " << error << ")\n";
+        TEST_ASSERT(r.valid_window, "Audit window free of clamping and reverse pressure");
+        TEST_ASSERT(r.implied_efficiency < 1.0, "No energy created by the motor");
+        TEST_ASSERT(error < previous_error, "Audit error decreases with step refinement");
+        previous_error = error;
+    }
+    TEST_ASSERT(previous_error < 1e-6, "Implied efficiency matches eta_vol * eta_mech at dt = 1e-4 s");
+    if (test_results.failed == failures_before) std::cout << "  first_law_audit: passed\n";
 }
 
 // ── Controller integration: motor speed tracks setpoint ────────────
@@ -370,6 +513,9 @@ int main() {
     test_time_caching();
     test_smooth_force_near_zero();
     test_force_zero_at_zero_velocity();
+    test_invalid_params();
+    test_valid_limits();
+    test_first_law_audit();
 
     test_results.Summary();
     return test_results.failed > 0 ? 1 : 0;

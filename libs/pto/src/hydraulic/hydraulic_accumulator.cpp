@@ -1,5 +1,7 @@
 #include <seastack/pto/hydraulic/hydraulic_accumulator.h>
 
+#include "parameter_checks.h"
+
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -15,12 +17,9 @@ constexpr double kMinGasFraction = 0.01;
 
 HydraulicAccumulator::HydraulicAccumulator(const AccumulatorParams& params)
     : params_(params), oil_volume_(0.0) {
-    if (params_.total_volume <= 0.0)
-        throw std::invalid_argument("Accumulator total_volume must be > 0");
-    if (params_.precharge_pressure <= 0.0)
-        throw std::invalid_argument("Accumulator precharge_pressure must be > 0");
-    if (params_.gamma <= 0.0)
-        throw std::invalid_argument("Accumulator gamma must be > 0");
+    detail::RequirePositive("HydraulicAccumulator", "total_volume", params_.total_volume);
+    detail::RequirePositive("HydraulicAccumulator", "precharge_pressure", params_.precharge_pressure);
+    detail::RequirePositive("HydraulicAccumulator", "gamma", params_.gamma);
 }
 
 double HydraulicAccumulator::Pressure() const {
