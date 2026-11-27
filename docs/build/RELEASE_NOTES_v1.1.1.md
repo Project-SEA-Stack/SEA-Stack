@@ -167,6 +167,21 @@ These inputs produce errors that name the parameter, body or dataset.
   and results are unchanged. `r2_threshold` sets only which fits are reported:
   the fitter keeps the best fit up to `max_order`, as before.
 
+## External modules and power matrices
+
+- External PTO configuration now preserves double precision, quoted strings,
+  lists and nested maps. Reassess calculations whose coefficients were rounded
+  by v1.1.0. A failed exchange ends the session; non-finite force and torque
+  replies are errors. Controller set-point holds retain their existing meaning.
+- A parallel campaign now launches workers directly and reads each result from
+  the current attempt. A successful cell requires a matching identity and exit
+  status, finite power and energy, the requested duration and a complete capture
+  window. The summary records failed cells; annual energy is available only
+  when each positive scatter row is uniquely represented by a successful
+  cell. Extra cells outside the diagram do not invalidate the sum, and the
+  supplied probabilities are not rescaled. Recheck older parallel summaries
+  from interrupted runs or sweeps with closely spaced values.
+
 ## Testing
 
 - The regression comparison now checks histories on the reference time grid:

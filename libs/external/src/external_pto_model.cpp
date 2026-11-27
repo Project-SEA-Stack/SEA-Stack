@@ -122,6 +122,7 @@ double ExternalPtoModel::EvaluatePacked(double time,
     last_dt_ = (dt > 0.0) ? dt : last_dt_;
 
     std::vector<double> out;
+    prev_time_ = -1.0;  // Invalidate the cache until the new evaluation succeeds.
     backend_->Evaluate(time, in, out);
     ++evaluate_call_count_;
     if (out.size() != 1) {
@@ -185,10 +186,10 @@ double ExternalPtoModel::ComputeForce(const ExternalPtoState& state) {
 
 /// Clear module state and drop the force cache.
 void ExternalPtoModel::Reset() {
+    prev_time_ = -1.0;
     if (backend_ && initialized_) {
         backend_->Reset();
     }
-    prev_time_ = -1.0;
     cached_force_ = 0.0;
     prev_velocity_ = 0.0;
     have_prev_velocity_ = false;

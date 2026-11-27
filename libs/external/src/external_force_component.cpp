@@ -99,6 +99,7 @@ void ExternalForceComponent::Compute(
     }
 
     std::vector<double> out;
+    prev_time_ = -1.0;
     backend_->Evaluate(time, in, out);
     ++evaluate_call_count_;
 
@@ -122,10 +123,10 @@ void ExternalForceComponent::Compute(
 }
 
 void ExternalForceComponent::Reset() {
+    prev_time_ = -1.0;
     if (backend_ && initialized_) {
         backend_->Reset();
     }
-    prev_time_ = -1.0;
     for (auto& f : cached_forces_) {
         f.setZero();
     }

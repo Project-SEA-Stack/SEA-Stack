@@ -1,6 +1,7 @@
 #include "external_pto_yaml.h"
 
 #ifdef SEASTACK_HAVE_EXTERNAL
+#include "external_config_json.h"
 
 #include <seastack/adapters/chrono/model_yaml_link_coeffs.h>
 #include <seastack/adapters/chrono/pto_chrono_adapter.h>
@@ -20,52 +21,6 @@
 
 namespace seastack::app {
 namespace {
-
-std::string YamlNodeToJsonObject(const YAML::Node& node) {
-    if (!node || !node.IsMap()) {
-        return "{}";
-    }
-    std::ostringstream oss;
-    oss << '{';
-    bool first = true;
-    for (auto it = node.begin(); it != node.end(); ++it) {
-        if (!first) {
-            oss << ',';
-        }
-        first = false;
-        const std::string key = it->first.as<std::string>();
-        oss << '"' << key << '"';
-        oss << ':';
-        const YAML::Node& val = it->second;
-        if (val.IsScalar()) {
-            // Prefer numeric if parseable; otherwise quoted string / bool.
-            try {
-                const double d = val.as<double>();
-                oss << d;
-            } catch (...) {
-                const std::string s = val.as<std::string>();
-                if (s == "true" || s == "false" || s == "null") {
-                    oss << s;
-                } else {
-                    oss << '"' << s << '"';
-                }
-            }
-        } else if (val.IsSequence()) {
-            oss << '[';
-            for (size_t i = 0; i < val.size(); ++i) {
-                if (i > 0) {
-                    oss << ',';
-                }
-                oss << val[i].as<double>();
-            }
-            oss << ']';
-        } else {
-            oss << "null";
-        }
-    }
-    oss << '}';
-    return oss.str();
-}
 
 /// Fill ExternalPtoConfig from one YAML map (sidecar or inline `external_pto:`).
 /// Resolves relative script paths against `setup_dir`.
@@ -99,9 +54,12 @@ void ParseExternalPtoAttachNode(const YAML::Node& ep,
         }
     }
     if (ep["config"]) {
-        cfg.config_json = YamlNodeToJsonObject(ep["config"]);
+        if (!ep["config"].IsMap())
+            throw std::runtime_error(std::string(source_label) + ": config must be a map");
+        cfg.config_json = YamlToJson(ep["config"]);
     }
-    if (cfg.link_name.empty() || cfg.command.empty()) {
+    if (cfg.timeout_ms <= 0) throw std::runtime_error(std::string(source_label) + ": timeout_ms must be positive");
+    if (cfg.link_name.empty() || cfg.command.empty() || cfg.command.front().empty()) {
         throw std::runtime_error(
             std::string(source_label) +
             " requires 'link' and non-empty 'command'");
@@ -111,17 +69,17 @@ void ParseExternalPtoAttachNode(const YAML::Node& ep,
     // working_directory, so relative script paths would otherwise be resolved
     // against that cwd (double-nesting) rather than against the launcher.
     if (cfg.working_directory.empty()) {
-        cfg.working_directory = setup_dir.string();
+        cfg.working_directory = setup_dir.u8string();
     } else {
-        std::filesystem::path wd(cfg.working_directory);
+        auto wd = std::filesystem::u8path(cfg.working_directory);
         if (wd.is_relative()) {
-            cfg.working_directory = (setup_dir / wd).string();
+            cfg.working_directory = (setup_dir / wd).u8string();
         }
     }
     for (size_t i = 1; i < cfg.command.size(); ++i) {
-        std::filesystem::path p(cfg.command[i]);
+        auto p = std::filesystem::u8path(cfg.command[i]);
         if (p.is_relative() && p.extension() == ".py") {
-            cfg.command[i] = (setup_dir / p).string();
+            cfg.command[i] = (setup_dir / p).u8string();
         }
     }
 }
@@ -370,7 +328,7 @@ ExternalPtoAttachment ExternalPtoAttachment::Attach(
         std::string detail = "Attached external PTO to TSDA '" + cfg.link_name + "'";
         if (!cfg.command.empty()) {
             detail += " via " +
-                      std::filesystem::path(cfg.command.back()).filename().string();
+                      std::filesystem::u8path(cfg.command.back()).filename().u8string();
         }
         seastack::infra::cli::LogInfo(detail);
     } else {
@@ -388,7 +346,7 @@ ExternalPtoAttachment ExternalPtoAttachment::Attach(
         std::string detail = "Attached external PTO to RSDA '" + cfg.link_name + "'";
         if (!cfg.command.empty()) {
             detail += " via " +
-                      std::filesystem::path(cfg.command.back()).filename().string();
+                      std::filesystem::u8path(cfg.command.back()).filename().u8string();
         }
         seastack::infra::cli::LogInfo(detail);
     }

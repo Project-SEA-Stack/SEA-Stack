@@ -163,11 +163,12 @@ def check_sources(root, exe):
     prepare(root, "campaign-valid")
     for name in ("missing-yaml", "missing-bem", "campaign-valid"):
         case = root / name
+        heights = "[1, 2]" if name == "campaign-valid" else "[1]"
         (case / "campaign.yaml").write_text(
-            "kind: performance_matrix\ncase: .\naxes:\n  hs: [1]\n  tp: [8]\n"
+            f"kind: performance_matrix\ncase: .\naxes:\n  hs: {heights}\n  tp: [8]\n"
             "execution:\n  max_workers: 1\nscatter:\n  file: scatter.csv\n"
             "output:\n  directory: campaign-output\n  per_cell_h5: true\n")
-        (case / "scatter.csv").write_text("hs,tp,weight\n1,8,1\n")
+        (case / "scatter.csv").write_text("Hs,Tp,probability\n1,8,0.885\n")
         if name == "campaign-valid":
             run(exe, case, "--campaign", "campaign.yaml")
         else:
@@ -183,7 +184,10 @@ def check_sources(root, exe):
             if name == "campaign-valid":
                 assert f["cells/status"][0] == 0 and f["cells/exit_code"][0] == 0
                 assert np.isfinite(f["cells/mean_absorbed_power_W"][0]) and f["cells/mean_absorbed_power_W"][0] > 0
-                assert "aep" in f
+                power_w = f["cells/mean_absorbed_power_W"][0]
+                assert f["aep"].attrs["matched_cells"] == 1
+                assert list(f["cells/status"][:]) == [0, 0]
+                assert f["aep"].attrs["annual_energy_Wh"] == power_w * 0.885 * 8766
             else:
                 assert f["cells/status"][0] == 2 and f["cells/exit_code"][0] != 0
                 assert np.isnan(f["cells/mean_absorbed_power_W"][0])

@@ -85,6 +85,7 @@ class IpcExternalForceModel : public IExternalForceModel {
     void SendRequest(const std::string& json);
     /// Read one length-prefixed JSON reply from the client socket.
     std::string RecvReply();
+    void CloseSession();  ///< Tear down without further protocol exchanges.
     /// Require `"status":"ok"` in `reply` or throw with `context`.
     void RequireOk(const std::string& reply, const char* context);
     /// Append the reply's optional `log` lines to pending_log_.

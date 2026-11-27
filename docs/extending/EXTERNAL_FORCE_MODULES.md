@@ -87,14 +87,16 @@ NaN in `out` means "hold the previous value".
 ### Replies (module → SEA-Stack)
 
 ```json
-{"status":"ok","name":"MyPTO","version":"1.0","n_states":0}
+{"status":"ok","protocol":1,"name":"MyPTO","version":"1.0","n_states":0}
 {"status":"ok","out":[-144000.0]}
 {"status":"ok"}
 {"status":"error","message":"division by zero"}
 ```
 
-- `initialize` reply must include `name`, `version`, and `n_states`.
+- `initialize` replies can echo `protocol: 1`. A different explicit protocol
+  version is an error. Older v1 replies without this field are accepted.
 - `evaluate` reply must include `out` (array of doubles, length = `n_outputs`).
+  Forces and torques must be finite. A single output still requires an array.
 - Any reply may end with an optional `log` array of strings, for example
   `{"status":"ok","out":[0.0],"log":["gain = 2"]}`. SEA-Stack prints each line
   prefixed with the script name. This is how module output reaches the console

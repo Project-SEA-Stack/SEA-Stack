@@ -18,11 +18,15 @@
 #include <seastack/external/protocol.h>
 
 #include <chrono>
+#include <algorithm>
+#include <cerrno>
+#include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <stdexcept>
-#include <thread>
 
 #ifdef _WIN32
+#  include <seastack/core/windows_argv.h>
 #  ifndef WIN32_LEAN_AND_MEAN
 #    define WIN32_LEAN_AND_MEAN
 #  endif
@@ -37,6 +41,7 @@ constexpr socket_t kInvalidSocket = INVALID_SOCKET;
 #  include <fcntl.h>
 #  include <netinet/in.h>
 #  include <netinet/tcp.h>
+#  include <poll.h>
 #  include <signal.h>
 #  include <sys/socket.h>
 #  include <sys/types.h>
@@ -119,50 +124,51 @@ bool SetNonBlocking(socket_t s, bool nonblock) {
 #endif
 }
 
-/// Block until the socket is readable or `timeout_ms` elapses.
-bool WaitReadable(socket_t s, int timeout_ms) {
-    fd_set rfds;
-    FD_ZERO(&rfds);
-    FD_SET(s, &rfds);
-    timeval tv{};
-    tv.tv_sec = timeout_ms / 1000;
-    tv.tv_usec = (timeout_ms % 1000) * 1000;
+using Clock = std::chrono::steady_clock;
+
+bool RetrySocketError() {
 #ifdef _WIN32
-    const int rc = select(0, &rfds, nullptr, nullptr, &tv);
+    const int error = WSAGetLastError();
+    return error == WSAEINTR || error == WSAEWOULDBLOCK;
 #else
-    const int rc = select(s + 1, &rfds, nullptr, nullptr, &tv);
+    return errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK;
 #endif
-    return rc > 0;
 }
 
-/// Block until the socket is writable or `timeout_ms` elapses.
-bool WaitWritable(socket_t s, int timeout_ms) {
-    fd_set wfds;
-    FD_ZERO(&wfds);
-    FD_SET(s, &wfds);
-    timeval tv{};
-    tv.tv_sec = timeout_ms / 1000;
-    tv.tv_usec = (timeout_ms % 1000) * 1000;
+bool WaitSocket(socket_t s, bool write, Clock::time_point deadline) {
+    while (true) {
+        const auto ms = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now()).count();
+        if (ms <= 0) return false;
 #ifdef _WIN32
-    const int rc = select(0, nullptr, &wfds, nullptr, &tv);
+        fd_set set;
+        FD_ZERO(&set);
+        FD_SET(s, &set);
+        timeval timeout{static_cast<long>(ms / 1000), static_cast<long>((ms % 1000) * 1000)};
+        const int rc = select(0, write ? nullptr : &set, write ? &set : nullptr, nullptr, &timeout);
 #else
-    const int rc = select(s + 1, nullptr, &wfds, nullptr, &tv);
+        pollfd fd{s, static_cast<short>(write ? POLLOUT : POLLIN), 0};
+        const int rc = poll(&fd, 1, static_cast<int>(ms));
 #endif
-    return rc > 0;
+        if (rc >= 0) return rc != 0;
+        if (!RetrySocketError()) throw std::runtime_error("IPC socket wait failed");
+    }
 }
 
 /// Send exactly `len` bytes (handles short writes and timeouts).
-void SendAll(socket_t s, const char* data, size_t len, int timeout_ms) {
+void SendAll(socket_t s, const char* data, size_t len, Clock::time_point deadline) {
     size_t sent = 0;
     while (sent < len) {
-        if (!WaitWritable(s, timeout_ms)) {
+        if (!WaitSocket(s, true, deadline)) {
             throw std::runtime_error("IPC send timeout");
         }
 #ifdef _WIN32
         const int n = send(s, data + sent, static_cast<int>(len - sent), 0);
+#elif defined(MSG_NOSIGNAL)
+        const ssize_t n = send(s, data + sent, len - sent, MSG_NOSIGNAL);
 #else
         const ssize_t n = send(s, data + sent, len - sent, 0);
 #endif
+        if (n < 0 && RetrySocketError()) continue;
         if (n <= 0) {
             throw std::runtime_error("IPC send failed");
         }
@@ -171,10 +177,10 @@ void SendAll(socket_t s, const char* data, size_t len, int timeout_ms) {
 }
 
 /// Receive exactly `len` bytes (handles short reads and timeouts).
-void RecvAll(socket_t s, char* data, size_t len, int timeout_ms) {
+void RecvAll(socket_t s, char* data, size_t len, Clock::time_point deadline) {
     size_t got = 0;
     while (got < len) {
-        if (!WaitReadable(s, timeout_ms)) {
+        if (!WaitSocket(s, false, deadline)) {
             throw std::runtime_error("IPC recv timeout");
         }
 #ifdef _WIN32
@@ -182,6 +188,7 @@ void RecvAll(socket_t s, char* data, size_t len, int timeout_ms) {
 #else
         const ssize_t n = recv(s, data + got, len - got, 0);
 #endif
+        if (n < 0 && RetrySocketError()) continue;
         if (n <= 0) {
             throw std::runtime_error("IPC recv failed (peer closed?)");
         }
@@ -204,13 +211,14 @@ void SendFramed(socket_t s, const std::string& payload, int timeout_ms) {
     if (!payload.empty()) {
         std::memcpy(&frame[4], payload.data(), payload.size());
     }
-    SendAll(s, frame.data(), frame.size(), timeout_ms);
+    SendAll(s, frame.data(), frame.size(), Clock::now() + std::chrono::milliseconds(timeout_ms));
 }
 
 /// Read one framed message (header + body). Caps body at 16 MiB.
 std::string RecvFramed(socket_t s, int timeout_ms) {
     unsigned char hdr[4];
-    RecvAll(s, reinterpret_cast<char*>(hdr), 4, timeout_ms);
+    const auto deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
+    RecvAll(s, reinterpret_cast<char*>(hdr), 4, deadline);
     const uint32_t len = (static_cast<uint32_t>(hdr[0]) << 24) |
                          (static_cast<uint32_t>(hdr[1]) << 16) |
                          (static_cast<uint32_t>(hdr[2]) << 8) |
@@ -220,7 +228,7 @@ std::string RecvFramed(socket_t s, int timeout_ms) {
     }
     std::string payload(len, '\0');
     if (len > 0) {
-        RecvAll(s, &payload[0], len, timeout_ms);
+        RecvAll(s, &payload[0], len, deadline);
     }
     return payload;
 }
@@ -229,6 +237,7 @@ std::string RecvFramed(socket_t s, int timeout_ms) {
 struct ChildProcess {
 #ifdef _WIN32
     PROCESS_INFORMATION pi{};
+    HANDLE job = nullptr;
     bool running = false;
 #else
     pid_t pid = -1;
@@ -252,21 +261,16 @@ bool ChildAlreadyExited(ChildProcess& child) {
     if (child.pid <= 0) {
         return true;
     }
-    int status = 0;
-    const pid_t r = waitpid(child.pid, &status, WNOHANG);
-    if (r == child.pid) {
-        child.pid = -1;  // reaped; TerminateChild must not kill this pid again
-        return true;
-    }
-    return false;
+    siginfo_t info{};
+    return waitid(P_PID, child.pid, &info, WEXITED | WNOHANG | WNOWAIT) == 0 && info.si_pid == child.pid;
 #endif
 }
 
-/// Ask the child to exit; escalate to kill if it ignores SIGTERM (POSIX).
+/// Release the owned process tree. A normal shutdown request precedes this.
 void TerminateChild(ChildProcess& child) {
 #ifdef _WIN32
     if (child.running) {
-        TerminateProcess(child.pi.hProcess, 1);
+        CloseHandle(child.job);  // KILL_ON_JOB_CLOSE includes descendants.
         WaitForSingleObject(child.pi.hProcess, 2000);
         CloseHandle(child.pi.hProcess);
         CloseHandle(child.pi.hThread);
@@ -274,18 +278,9 @@ void TerminateChild(ChildProcess& child) {
     }
 #else
     if (child.pid > 0) {
-        kill(child.pid, SIGTERM);
         int status = 0;
-        for (int i = 0; i < 20; ++i) {
-            const pid_t r = waitpid(child.pid, &status, WNOHANG);
-            if (r == child.pid) {
-                child.pid = -1;
-                return;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        }
-        kill(child.pid, SIGKILL);
-        waitpid(child.pid, &status, 0);
+        kill(-child.pid, SIGKILL);
+        while (waitpid(child.pid, &status, 0) < 0 && errno == EINTR) {}
         child.pid = -1;
     }
 #endif
@@ -302,37 +297,30 @@ ChildProcess SpawnChild(const std::vector<std::string>& command,
     ChildProcess child;
 
 #ifdef _WIN32
-    std::string cmdline;
-    for (size_t i = 0; i < command.size(); ++i) {
-        if (i > 0) {
-            cmdline += ' ';
-        }
-        const bool need_quotes =
-            command[i].find_first_of(" \t\"") != std::string::npos;
-        if (need_quotes) {
-            cmdline += '"';
-            for (char c : command[i]) {
-                if (c == '"') {
-                    cmdline += '\\';
-                }
-                cmdline += c;
-            }
-            cmdline += '"';
-        } else {
-            cmdline += command[i];
-        }
-    }
-    STARTUPINFOA si{};
+    std::vector<std::wstring> args;
+    for (const auto& arg : command) args.push_back(std::filesystem::u8path(arg).wstring());
+    auto cmdline = WindowsCommandLine(args);
+    const auto cwd = std::filesystem::u8path(working_directory).wstring();
+    STARTUPINFOW si{};
     si.cb = sizeof(si);
-    std::vector<char> mutable_cmd(cmdline.begin(), cmdline.end());
-    mutable_cmd.push_back('\0');
-    const char* cwd =
-        working_directory.empty() ? nullptr : working_directory.c_str();
-    if (!CreateProcessA(nullptr, mutable_cmd.data(), nullptr, nullptr, FALSE,
-                        CREATE_NO_WINDOW, nullptr, cwd, &si, &child.pi)) {
+    child.job = CreateJobObjectW(nullptr, nullptr);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (!child.job || !SetInformationJobObject(child.job, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {
+        if (child.job) CloseHandle(child.job);
+        throw std::runtime_error("Failed to create external module job");
+    }
+    if (!CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, FALSE,
+                        CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, cwd.empty() ? nullptr : cwd.c_str(), &si, &child.pi)) {
+        CloseHandle(child.job);
         throw std::runtime_error("Failed to spawn external force module process");
     }
     child.running = true;
+    if (!AssignProcessToJobObject(child.job, child.pi.hProcess) || ResumeThread(child.pi.hThread) == DWORD(-1)) {
+        TerminateProcess(child.pi.hProcess, 1);
+        TerminateChild(child);
+        throw std::runtime_error("Failed to start external module in its job");
+    }
 #else
     std::vector<char*> argv;
     argv.reserve(command.size() + 1);
@@ -346,6 +334,7 @@ ChildProcess SpawnChild(const std::vector<std::string>& command,
         throw std::runtime_error("fork() failed for external force module");
     }
     if (pid == 0) {
+        if (setpgid(0, 0) != 0) _exit(127);
         if (!working_directory.empty()) {
             if (chdir(working_directory.c_str()) != 0) {
                 _exit(127);
@@ -361,6 +350,7 @@ ChildProcess SpawnChild(const std::vector<std::string>& command,
         }
         _exit(127);
     }
+    setpgid(pid, pid);  // also set in child before exec; do not race immediate teardown
     child.pid = pid;
 #endif
     return child;
@@ -374,6 +364,11 @@ struct IpcExternalForceModel::Impl {
     socket_t client_sock = kInvalidSocket;  ///< Connected session used for all ops.
     ChildProcess child{};
     int timeout_ms = 10000;
+    ~Impl() {
+        CloseSocket(client_sock);
+        CloseSocket(listen_sock);
+        TerminateChild(child);
+    }
 };
 
 /// Bind 127.0.0.1:<ephemeral>, listen, then spawn the child with that port.
@@ -381,6 +376,7 @@ IpcExternalForceModel::IpcExternalForceModel(IpcExternalForceOptions options)
     : impl_(std::make_unique<Impl>()), options_(std::move(options)) {
     EnsureSockets();
     impl_->timeout_ms = options_.timeout_ms;
+    if (impl_->timeout_ms <= 0) throw std::invalid_argument("IPC timeout_ms must be positive");
 
     // Port 0 → OS picks a free port; child learns it via --seastack-port.
     impl_->listen_sock = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -390,9 +386,12 @@ IpcExternalForceModel::IpcExternalForceModel(IpcExternalForceOptions options)
 
     int reuse = 1;
 #ifdef _WIN32
-    setsockopt(impl_->listen_sock, SOL_SOCKET, SO_REUSEADDR,
-               reinterpret_cast<const char*>(&reuse), sizeof(reuse));
+    if (setsockopt(impl_->listen_sock, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+                   reinterpret_cast<const char*>(&reuse), sizeof(reuse)) != 0)
+        throw std::runtime_error("Failed to reserve exclusive loopback port");
 #else
+    if (fcntl(impl_->listen_sock, F_SETFD, FD_CLOEXEC) < 0)
+        throw std::runtime_error("Failed to mark IPC listener close-on-exec");
     setsockopt(impl_->listen_sock, SOL_SOCKET, SO_REUSEADDR, &reuse,
                sizeof(reuse));
 #endif
@@ -423,7 +422,7 @@ IpcExternalForceModel::IpcExternalForceModel(IpcExternalForceOptions options)
     }
     listen_port_ = ntohs(bound.sin_port);
 
-    if (listen(impl_->listen_sock, 1) != 0) {
+    if (listen(impl_->listen_sock, 1) != 0 || !SetNonBlocking(impl_->listen_sock, true)) {
         CloseSocket(impl_->listen_sock);
         impl_->listen_sock = kInvalidSocket;
         throw std::runtime_error("listen() failed");
@@ -451,7 +450,12 @@ void IpcExternalForceModel::SendRequest(const std::string& json) {
     if (impl_->client_sock == kInvalidSocket) {
         throw std::runtime_error("IPC client socket not connected");
     }
-    SendFramed(impl_->client_sock, json, impl_->timeout_ms);
+    try {
+        SendFramed(impl_->client_sock, json, impl_->timeout_ms);
+    } catch (...) {
+        CloseSession();
+        throw;
+    }
 }
 
 /// Receive one framed JSON reply from the child.
@@ -459,7 +463,12 @@ std::string IpcExternalForceModel::RecvReply() {
     if (impl_->client_sock == kInvalidSocket) {
         throw std::runtime_error("IPC client socket not connected");
     }
-    return RecvFramed(impl_->client_sock, impl_->timeout_ms);
+    try {
+        return RecvFramed(impl_->client_sock, impl_->timeout_ms);
+    } catch (...) {
+        CloseSession();
+        throw;
+    }
 }
 
 /// Parse `"status":"ok"` (or raise with the child's error message).
@@ -468,10 +477,12 @@ void IpcExternalForceModel::RequireOk(const std::string& reply,
     std::string status;
     std::string message;
     if (!protocol::ParseStatusReply(reply, status, message)) {
+        CloseSession();
         throw std::runtime_error(std::string(context) +
                                  ": malformed IPC reply");
     }
     if (status != "ok") {
+        CloseSession();
         throw std::runtime_error(std::string(context) + ": " +
                                  (message.empty() ? status : message));
     }
@@ -494,7 +505,7 @@ std::vector<std::string> IpcExternalForceModel::TakeLogLines() {
 }
 
 /// Accept the child TCP connection and complete the initialize handshake.
-ExternalMeta IpcExternalForceModel::Initialize(const ExternalInit& init) {
+ExternalMeta IpcExternalForceModel::Initialize(const ExternalInit& init) try {
     if (shutdown_) {
         throw std::runtime_error("IpcExternalForceModel already shut down");
     }
@@ -507,57 +518,32 @@ ExternalMeta IpcExternalForceModel::Initialize(const ExternalInit& init) {
     // Wait for the child to connect, then run the initialize handshake.
     // Poll in short slices so a child that dies on exec (missing interpreter
     // on POSIX) fails in ~100 ms instead of waiting the full timeout_ms.
-    {
-        const int total_ms = impl_->timeout_ms;
-        int waited_ms = 0;
-        bool readable = false;
-        while (waited_ms < total_ms) {
-            const int slice_ms = (total_ms - waited_ms) < 100 ? (total_ms - waited_ms) : 100;
-            if (WaitReadable(impl_->listen_sock, slice_ms)) {
-                readable = true;
-                break;
-            }
-            waited_ms += slice_ms;
-            if (!options_.command.empty() && ChildAlreadyExited(impl_->child)) {
-                TerminateChild(impl_->child);
-                throw std::runtime_error(
-                    "External force module '" + options_.command.front() +
-                    "' exited before connecting: check that the interpreter is on "
-                    "PATH (macOS/Linux need `python` or `python3`) and the script "
-                    "path in the external_pto `command` is correct");
-            }
-        }
-        if (!readable) {
-            const bool launcher_gone =
-                !options_.command.empty() && ChildAlreadyExited(impl_->child);
-            TerminateChild(impl_->child);
-            if (launcher_gone) {
-                throw std::runtime_error(
-                    "External force module '" + options_.command.front() +
-                    "' exited before connecting: check that the interpreter is on "
-                    "PATH (macOS/Linux need `python` or `python3`) and the script "
-                    "path in the external_pto `command` is correct");
-            }
+    const auto deadline = Clock::now() + std::chrono::milliseconds(impl_->timeout_ms);
+    while (impl_->client_sock == kInvalidSocket) {
+        const auto now = Clock::now();
+        if (now >= deadline) throw std::runtime_error("Timed out waiting for external force module to connect");
+        const auto slice = (std::min)(deadline, now + std::chrono::milliseconds(100));
+        if (WaitSocket(impl_->listen_sock, false, slice)) {
+            impl_->client_sock = accept(impl_->listen_sock, nullptr, nullptr);
+            if (impl_->client_sock == kInvalidSocket && !RetrySocketError())
+                throw std::runtime_error("accept() failed for external force module");
+        } else if (!options_.command.empty() && ChildAlreadyExited(impl_->child)) {
             throw std::runtime_error(
-                "Timed out waiting for external force module to connect");
+                "External force module '" + options_.command.front() +
+                "' exited before connecting: check the interpreter on PATH and the external module script path");
         }
-    }
-
-    sockaddr_in client_addr{};
-#ifdef _WIN32
-    int client_len = sizeof(client_addr);
-#else
-    socklen_t client_len = sizeof(client_addr);
-#endif
-    impl_->client_sock =
-        accept(impl_->listen_sock, reinterpret_cast<sockaddr*>(&client_addr),
-               &client_len);
-    if (impl_->client_sock == kInvalidSocket) {
-        TerminateChild(impl_->child);
-        throw std::runtime_error("accept() failed for external force module");
     }
     DisableNagle(impl_->client_sock);
-    SetNonBlocking(impl_->client_sock, true);
+#ifndef _WIN32
+    if (fcntl(impl_->client_sock, F_SETFD, FD_CLOEXEC) < 0)
+        throw std::runtime_error("Failed to mark IPC connection close-on-exec");
+#ifdef SO_NOSIGPIPE
+    const int on = 1;
+    if (setsockopt(impl_->client_sock, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on)) != 0)
+        throw std::runtime_error("Failed to disable SIGPIPE for IPC connection");
+#endif
+#endif
+    if (!SetNonBlocking(impl_->client_sock, true)) throw std::runtime_error("Failed to configure IPC timeout");
 
     // Listener no longer needed.
     CloseSocket(impl_->listen_sock);
@@ -569,22 +555,22 @@ ExternalMeta IpcExternalForceModel::Initialize(const ExternalInit& init) {
     CollectLogLines(reply);
     RequireOk(reply, "initialize");
 
-    int protocol = 0;
-    if (protocol::ExtractIntField(reply, "protocol", protocol) &&
-        protocol != 0 && protocol != kProtocolVersion) {
-        throw std::runtime_error("External module protocol version mismatch");
-    }
+    const auto version_error = protocol::VersionReplyError(reply);
+    if (!version_error.empty()) throw std::runtime_error(version_error);
 
     ExternalMeta meta;
     protocol::ParseInitializeReply(reply, meta);
     initialized_ = true;
     return meta;
+} catch (...) {
+    CloseSession();
+    throw;
 }
 
 /// Ask the child for outputs at simulation time `time` (one TCP round-trip).
 void IpcExternalForceModel::Evaluate(double time,
                                      const std::vector<double>& in,
-                                     std::vector<double>& out) {
+                                     std::vector<double>& out) try {
     if (!initialized_ || shutdown_) {
         throw std::runtime_error("IpcExternalForceModel not initialized");
     }
@@ -603,6 +589,15 @@ void IpcExternalForceModel::Evaluate(double time,
     if (static_cast<int>(out.size()) != init_.n_outputs) {
         throw std::runtime_error("evaluate: unexpected output size");
     }
+    // Controller set-points have a documented non-finite "hold" sentinel.
+    if (init_.kind != "controller" &&
+        !std::all_of(out.begin(), out.end(), [](double x) { return std::isfinite(x); })) {
+        throw std::runtime_error("evaluate: non-finite external force or torque");
+    }
+} catch (...) {
+    out.clear();
+    CloseSession();
+    throw;
 }
 
 /// Tell the child to clear controller / integrator state.
@@ -649,6 +644,11 @@ void IpcExternalForceModel::Shutdown() {
         } catch (...) {
         }
     }
+    CloseSession();
+}
+
+void IpcExternalForceModel::CloseSession() {
+    shutdown_ = true;
     CloseSocket(impl_->client_sock);
     impl_->client_sock = kInvalidSocket;
     CloseSocket(impl_->listen_sock);

@@ -88,6 +88,25 @@ int main(int argc, char** argv) {
 
     // Controller handshake fields and reply extras.
     {
+        namespace wire = seastack::external::protocol;
+        std::vector<double> out;
+        TEST_ASSERT(wire::ParseEvaluateReply(R"({"out":[-50]})", out) && out == std::vector<double>{-50},
+                    "scalar damper force is encoded as a single-element array");
+        TEST_ASSERT(!wire::ParseEvaluateReply(R"({"out":-50})", out), "bare scalar output is invalid");
+        const std::vector<double> pair{-50, 10};
+        TEST_ASSERT(wire::ParseEvaluateReply(R"({"out":[-50,10]})", out) && out == pair, "two-output reply");
+        TEST_ASSERT(wire::VersionReplyError(R"({"status":"ok","extra":{"protocol":9}})").empty(), "legacy initialize reply");
+        TEST_ASSERT(wire::VersionReplyError(R"({"protocol":1})").empty(), "explicit v1");
+        for (const std::string token : {"1.5", "+1", "01", "\"1\"", "null", "true", "{}", ""}) {
+            TEST_ASSERT(wire::VersionReplyError("{\"protocol\":" + token + "}").find("Malformed") == 0,
+                        "malformed protocol: " + token);
+        }
+        TEST_ASSERT(wire::VersionReplyError(R"({"protocol":2})").find("version 2") != std::string::npos,
+                    "unsupported integer version identified");
+        TEST_ASSERT(wire::VersionReplyError(R"({"protocol":1,"protocol":1})").find("Duplicate") == 0,
+                    "duplicate protocol field");
+    }
+    {
         seastack::external::ExternalInit init;
         init.kind = "controller";
         init.n_inputs = 1;
@@ -137,7 +156,7 @@ int main(int argc, char** argv) {
     // --- Full IPC round-trip with spawned mock module ---
     {
         seastack::external::IpcExternalForceOptions opts;
-        opts.command = {FindMockModulePath(argv[0])};
+        opts.command = {FindMockModulePath(argv[0]), "--check-arguments", "", "path with spaces\\", "a\"b"};
         opts.timeout_ms = 15000;
 
         seastack::external::IpcExternalForceModel ipc(opts);
@@ -180,6 +199,30 @@ int main(int argc, char** argv) {
         ipc.Rollback();
         ipc.Shutdown();
         TEST_ASSERT(true, "shutdown completed");
+    }
+
+    // Once a round trip fails, even a call at a later time must not return a force.
+    for (const std::string mode : {"disconnect", "slow", "nonfinite"}) {
+        seastack::external::IpcExternalForceOptions opts;
+        opts.command = {FindMockModulePath(argv[0]), "--mode", mode};
+        opts.timeout_ms = 1000;
+        seastack::external::IpcExternalForceModel ipc(opts);
+        seastack::external::ExternalInit init;
+        init.kind = "pto";
+        init.n_inputs = 2;
+        init.n_outputs = 1;
+        init.dt = 0.01;
+        ipc.Initialize(init);
+        std::vector<double> out{50};
+        for (double t : {0.01, 0.02}) {
+            bool threw = false;
+            try {
+                ipc.Evaluate(t, {0, 1}, out);
+            } catch (const std::runtime_error&) {
+                threw = true;
+            }
+            TEST_ASSERT(threw && out.empty(), mode + " cannot return a cached reply");
+        }
     }
 
     // --- Error path: module not connecting ---

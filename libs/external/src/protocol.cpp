@@ -3,6 +3,9 @@
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
+#include <cmath>
+#include <limits>
+#include <stdexcept>
 #include <sstream>
 #include <string>
 
@@ -146,7 +149,13 @@ std::string JsonEscape(const std::string& s) {
                 out += "\\t";
                 break;
             default:
-                out += c;
+                if (static_cast<unsigned char>(c) < 0x20) {
+                    char escape[7];
+                    std::snprintf(escape, sizeof(escape), "\\u%04x", static_cast<unsigned char>(c));
+                    out += escape;
+                } else {
+                    out += c;
+                }
                 break;
         }
     }
@@ -161,6 +170,7 @@ std::string EncodeDoubleArray(const std::vector<double>& values) {
             oss << ',';
         }
         char buf[64];
+        if (!std::isfinite(values[i])) throw std::invalid_argument("Non-finite external module input");
         std::snprintf(buf, sizeof(buf), "%.17g", values[i]);
         oss << buf;
     }
@@ -240,8 +250,60 @@ bool ExtractIntField(const std::string& json, const char* key, int& value) {
     if (end_ptr == json.c_str() + pos) {
         return false;
     }
+    const size_t end = SkipWs(json, static_cast<size_t>(end_ptr - json.c_str()));
+    if (end >= json.size() || (json[end] != ',' && json[end] != '}') ||
+        v < std::numeric_limits<int>::min() || v > std::numeric_limits<int>::max()) return false;
     value = static_cast<int>(v);
     return true;
+}
+
+std::string VersionReplyError(const std::string& json) {
+    // Inspect object members, not text in a log string or nested metadata.
+    const std::string malformed = "Malformed external module initialize reply";
+    size_t pos = SkipWs(json, 0);
+    if (pos == json.size() || json[pos++] != '{') return malformed;
+    bool seen = false;
+    while ((pos = SkipWs(json, pos)) < json.size() && json[pos] != '}') {
+        std::string key;
+        if (!DecodeJsonString(json, pos, key, pos)) return malformed;
+        pos = SkipWs(json, pos);
+        if (pos == json.size() || json[pos++] != ':') return malformed + ": expected ':' after " + key;
+        const size_t start = SkipWs(json, pos);
+        std::string closers;
+        for (pos = start; pos < json.size(); ++pos) {
+            const char ch = json[pos];
+            if (closers.empty() && (ch == ',' || ch == '}')) break;
+            if (ch == '"') {
+                std::string ignored;
+                if (!DecodeJsonString(json, pos, ignored, pos)) return malformed;
+                --pos;
+            } else if (ch == '{' || ch == '[') {
+                closers.push_back(ch == '{' ? '}' : ']');
+            } else if (ch == '}' || ch == ']') {
+                if (closers.empty() || closers.back() != ch) return malformed;
+                closers.pop_back();
+            }
+        }
+        if (key == "protocol") {
+            if (seen) return "Duplicate external module protocol field";
+            seen = true;
+            const auto token = json.substr(start, json.find_last_not_of(" \t\r\n", pos - 1) + 1 - start);
+            const size_t digit = !token.empty() && token.front() == '-' ? 1 : 0;
+            if (digit >= token.size() || token.find_first_not_of("0123456789", digit) != std::string::npos ||
+                (token[digit] == '0' && token.size() > digit + 1)) {
+                return "Malformed external module protocol field: expected a JSON integer";
+            }
+            if (token != std::to_string(kProtocolVersion))
+                return "Unsupported external module protocol version " + token + "; expected " + std::to_string(kProtocolVersion);
+        }
+        if (start == pos || pos == json.size()) return malformed;
+        if (json[pos] == '}') break;
+        pos = SkipWs(json, pos + 1);
+        if (pos == json.size() || json[pos] == '}') return malformed;
+    }
+    // The published v1 reply omits the version.
+    if (pos == json.size() || SkipWs(json, pos + 1) != json.size()) return malformed;
+    return {};
 }
 
 bool ExtractDoubleField(const std::string& json, const char* key, double& value) {
@@ -259,6 +321,7 @@ bool ExtractDoubleField(const std::string& json, const char* key, double& value)
 }
 
 std::string MakeInitializeRequest(const ExternalInit& init) {
+    if (!std::isfinite(init.dt)) throw std::invalid_argument("Non-finite external module time step");
     std::ostringstream oss;
     const std::string& cfg =
         init.config_json.empty() ? std::string("{}") : init.config_json;
@@ -283,6 +346,7 @@ std::string MakeInitializeRequest(const ExternalInit& init) {
 
 std::string MakeEvaluateRequest(double time, double dt,
                                 const std::vector<double>& in) {
+    if (!std::isfinite(time) || !std::isfinite(dt)) throw std::invalid_argument("Non-finite external module time");
     std::ostringstream oss;
     char tbuf[64];
     char dbuf[64];

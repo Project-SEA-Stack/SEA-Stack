@@ -8,6 +8,8 @@
  * Usage: mock_external_module --seastack-port <N>
  *********************************************************************/
 #include <cstdio>
+#include <chrono>
+#include <thread>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -150,9 +152,16 @@ std::vector<double> ExtractInArray(const std::string& json) {
 
 int main(int argc, char** argv) {
     int port = 0;
+    std::string mode;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--seastack-port") == 0 && i + 1 < argc) {
             port = std::atoi(argv[++i]);
+        } else if (std::strcmp(argv[i], "--mode") == 0 && i + 1 < argc) {
+            mode = argv[++i];
+        } else if (std::strcmp(argv[i], "--check-arguments") == 0) {
+            if (i + 3 >= argc || std::string(argv[++i]) != "" ||
+                std::string(argv[++i]) != "path with spaces\\" || std::string(argv[++i]) != "a\"b")
+                return 2;
         }
     }
     if (port <= 0) {
@@ -211,6 +220,12 @@ int main(int argc, char** argv) {
                        "{\"status\":\"ok\",\"protocol\":1,\"name\":\"MockDamper\","
                        "\"version\":\"1.0\",\"n_states\":0}");
         } else if (Contains(req, "\"op\":\"evaluate\"")) {
+            if (mode == "disconnect") break;
+            if (mode == "slow") std::this_thread::sleep_for(std::chrono::seconds(5));
+            if (mode == "nonfinite") {
+                SendFramed(sock, "{\"status\":\"ok\",\"out\":[NaN]}");
+                continue;
+            }
             const auto in = ExtractInArray(req);
             const double vel = (in.size() >= 2) ? in[1] : 0.0;
             const double force = -damping * vel;

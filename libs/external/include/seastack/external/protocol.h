@@ -35,6 +35,8 @@ bool ParseStatusReply(const std::string& json,
 
 /// Parse initialize reply fields (assumes status already checked as ok).
 bool ParseInitializeReply(const std::string& json, ExternalMeta& meta);
+/// Empty on success, otherwise a diagnostic for the initialize handshake.
+std::string VersionReplyError(const std::string& json);
 
 /// Parse evaluate reply `out` array (assumes status already checked as ok).
 bool ParseEvaluateReply(const std::string& json, std::vector<double>& out);

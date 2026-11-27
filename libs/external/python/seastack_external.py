@@ -258,14 +258,14 @@ class ExternalForceModule:
         # One request/reply per step. Without this, Nagle plus a delayed ACK
         # stalls each small message for ~40 ms on Linux (HZ=1000).
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        sock.settimeout(60.0)
+        sock.settimeout(None)  # The host can pause between simulation steps.
         try:
             while True:
                 msg = recv_message(sock)
                 op = msg.get("op")
                 if op == "initialize":
                     proto = int(msg.get("protocol", 0))
-                    if proto and proto != PROTOCOL_VERSION:
+                    if proto != PROTOCOL_VERSION:
                         send_message(
                             sock,
                             {
@@ -316,19 +316,15 @@ class ExternalForceModule:
                         reply = {"status": "error", "message": module._format_error(exc)}
                     _attach_log(reply, module)
                     send_message(sock, reply)
-                elif op == "reset":
-                    module.reset()
-                    send_message(sock, {"status": "ok"})
-                elif op == "commit":
-                    module.commit()
-                    send_message(sock, {"status": "ok"})
-                elif op == "rollback":
-                    module.rollback()
-                    send_message(sock, {"status": "ok"})
-                elif op == "shutdown":
-                    module.shutdown()
-                    send_message(sock, {"status": "ok"})
-                    break
+                elif op in ("reset", "commit", "rollback", "shutdown"):
+                    try:
+                        getattr(module, op)()
+                        reply = {"status": "ok"}
+                    except Exception as exc:
+                        reply = {"status": "error", "message": module._format_error(exc)}
+                    send_message(sock, reply)
+                    if op == "shutdown":
+                        break
                 else:
                     send_message(
                         sock,

@@ -25,7 +25,7 @@ std::filesystem::path FindSetupFile(const std::filesystem::path& directory) {
         for (const auto& entry : std::filesystem::directory_iterator(directory)) {
             if (entry.is_regular_file()) {
                 const auto& path = entry.path();
-                const std::string filename = path.filename().string();
+                const std::string filename = path.filename().u8string();
                 const std::string suffix = ".setup.yaml";
                 if (path.extension() == ".yaml" && 
                     filename.length() >= suffix.length() && 
@@ -134,4 +134,3 @@ SetupConfig ParseSetupFile(const std::filesystem::path& setup_path) {
 }
 
 } // namespace seastack::infra
-

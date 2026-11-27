@@ -27,10 +27,10 @@ SingleRunConfig ReadCellConfigYAML(const std::string& path);
 
 /// Write a SingleRunResult as a YAML result file (sidecar output).
 void WriteCellResultYAML(const std::string& path,
-                         const SingleRunResult& result);
+                         const SingleRunResult& result, const std::string& cell_label = {});
 
 /// Read a SingleRunResult from a YAML sidecar file.
-SingleRunResult ReadCellResultYAML(const std::string& path);
+SingleRunResult ReadCellResultYAML(const std::string& path, const std::string& expected_label = {});
 
 }  // namespace seastack::app
 

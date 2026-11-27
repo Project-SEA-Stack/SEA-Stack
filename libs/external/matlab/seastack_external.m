@@ -49,7 +49,12 @@ function seastack_external(model_id, init_fn)
                 else
                     out = model_id(msg.t, msg.dt, inputs, state);
                 end
-                reply = struct('status', 'ok', 'out', out);
+                reply = struct('status', 'ok');
+                if ~isnumeric(out) || ~isreal(out) || any(~isfinite(out(:)))
+                    reply = struct('status', 'error', 'message', 'Expected finite real module outputs');
+                else
+                    reply.out = num2cell(out(:).');  % Preserve JSON array for one output.
+                end
                 send_message(tcp, reply);
             case {'reset', 'commit', 'rollback'}
                 send_message(tcp, struct('status', 'ok'));
@@ -114,6 +119,5 @@ function send_message(tcp, obj)
     payload = unicode2native(jsonencode(obj), 'UTF-8');
     len = uint32(numel(payload));
     hdr = fliplr(typecast(len, 'uint8'));  % big-endian
-    write(tcp, hdr);
-    write(tcp, payload);
+    write(tcp, [hdr(:).' payload(:).']);
 end

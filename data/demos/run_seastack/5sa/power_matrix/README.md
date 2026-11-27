@@ -19,7 +19,7 @@ run_seastack --campaign 5sa_power_matrix_with_aep.yaml
 |------|-------------|
 | `5sa_power_matrix.yaml` | Minimal campaign — coarse Hs/Tp sweep |
 | `5sa_power_matrix_with_aep.yaml` | Standard campaign — finer grid, scatter/AEP, CSV |
-| `example_scatter.csv` | Synthetic scatter table (uniform weights, not a real site) |
+| `example_scatter.csv` | Synthetic scatter table (not a real site) |
 
 ## What it does
 
@@ -28,8 +28,13 @@ run_seastack --campaign 5sa_power_matrix_with_aep.yaml
    simulation via `RunSingleCase`.
 3. Cells exceeding the steepness limit are automatically skipped.
 4. Results are written to `power_matrix_summary.h5` (and optionally `.csv`).
-5. If a scatter table is provided, AEP (annual energy production) is computed
-   as a probability-weighted sum.
+5. AEP uses `8766 h/year × Σ(probability × mean absorbed power in W)`.
+   Each positive scatter row must match one successful cell. Extra cells
+   outside the diagram do not contribute. The finer example has 34 positive
+   rows, all exact matches that pass the steepness filter. Of the other 22
+   cells, 20 are runnable and two are filtered. The supplied probabilities
+   sum to 0.885: the result represents the listed sea states, with no
+   renormalisation or assumption about the remaining 0.115.
 
 ## Outputs
 
@@ -49,8 +54,7 @@ run_seastack --campaign 5sa_power_matrix_with_aep.yaml
     with datasets **`time_s`** and **`total_absorbed_power_W`** (sum over all
     exported TSDA/RSDA links at each **decimated** step; same physics semantics
     as `mean_absorbed_power_W`). See `/meta/total_pto_power_timeseries_definition`.
-    **Requires serial execution** (`execution.max_workers: 1` or omitted); parallel
-    campaign mode logs a warning and skips embedding.
+    Serial and subprocess workers use the same capture settings.
 - **`power_matrix_output/power_matrix_summary.csv`** — flat CSV (when `csv: true`).
 
 ### Metrics semantics (important)

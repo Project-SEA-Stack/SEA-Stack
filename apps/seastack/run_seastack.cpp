@@ -308,7 +308,7 @@ int main(int argc, char* argv[]) {
             auto cell_cfg = seastack::app::ReadCellConfigYAML(args.run_cell_file);
             auto result = seastack::app::RunSingleCase(cell_cfg);
             std::string result_path = args.run_cell_file + ".result.yaml";
-            seastack::app::WriteCellResultYAML(result_path, result);
+            seastack::app::WriteCellResultYAML(result_path, result, cell_cfg.cell_label);
             seastack::infra::Shutdown();
             return result.exit_code;
         } catch (const std::exception& e) {

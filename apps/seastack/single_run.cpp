@@ -1836,8 +1836,37 @@ SingleRunResult RunSingleCase(const SingleRunConfig& config) {
             }
         }
 
-        if (config.capture_pto_total_timeseries && exporter && result.exit_code == 0 && !diverged) {
+        const bool campaign_cell = !config.cell_label.empty();
+        if ((config.capture_pto_total_timeseries || campaign_cell) && exporter && result.exit_code == 0 && !diverged) {
             exporter->GetTotalPtoPowerSeries(result.pto_total_time_s, result.pto_total_power_W);
+        }
+        if (campaign_cell && result.exit_code == 0) {
+            const int stride = std::max(1, config.export_config.decimation);
+            const auto& times = result.pto_total_time_s;
+            const auto& powers = result.pto_total_power_W;
+            const double end_time = yaml_end_time > 0.0 ? yaml_end_time : 40.0;
+            const size_t samples = step_count > 0 ? 1 + (step_count - 1) / stride : 0;
+            bool complete = std::isfinite(result.sim_time_final) && result.sim_time_final >= end_time &&
+                            samples > 0 && times.size() == samples && powers.size() == samples &&
+                            std::isfinite(result.total_mean_power_W) && std::isfinite(result.total_energy_J);
+            double previous = initial_time;
+            for (size_t i = 0; complete && i < samples; ++i) {
+                const int steps = i == 0 ? 1 : stride;
+                const double expected = previous + steps * loop_dt;
+                const double tolerance = 8 * std::numeric_limits<double>::epsilon() *
+                                         std::max(1.0, std::abs(expected)) * steps;
+                complete = std::isfinite(times[i]) && std::abs(times[i] - expected) <= tolerance &&
+                           std::isfinite(powers[i]);
+                previous = times[i];
+            }
+            if (!complete) {
+                result.exit_code = 1;
+                result.error_message = "Incomplete simulation duration or PTO capture window, or non-finite metrics";
+            }
+            if (!config.capture_pto_total_timeseries) {
+                result.pto_total_time_s.clear();
+                result.pto_total_power_W.clear();
+            }
         }
 
         // Clean up temp exporter directory (metrics already extracted above)

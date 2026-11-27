@@ -6,6 +6,8 @@
 #include "external_controller.h"
 
 #ifdef SEASTACK_HAVE_EXTERNAL
+#include "external_config_json.h"
+#include <seastack/external/protocol.h>
 
 #include <seastack/external/ipc_external_force_model.h>
 #include <seastack/infra/logging.h>
@@ -166,19 +168,10 @@ std::string FormatNumber(double t) {
 // ---------------------------------------------------------------------------
 
 std::string JsonQuote(const std::string& s) {
-    std::string out = "\"";
-    for (char c : s) {
-        switch (c) {
-            case '"': out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\n': out += "\\n"; break;
-            case '\r': out += "\\r"; break;
-            case '\t': out += "\\t"; break;
-            default: out += c; break;
-        }
-    }
-    return out + "\"";
+    return "\"" + seastack::external::protocol::JsonEscape(s) + "\"";
 }
+
+}  // namespace
 
 std::string YamlToJson(const YAML::Node& node) {
     if (!node || node.IsNull()) {
@@ -237,6 +230,8 @@ std::string YamlToJson(const YAML::Node& node) {
 // ---------------------------------------------------------------------------
 // YAML schema checks
 // ---------------------------------------------------------------------------
+
+namespace {
 
 void CheckKeys(const YAML::Node& map, const std::vector<std::string>& allowed,
                const std::string& where) {
@@ -474,7 +469,7 @@ ControllerConfig LoadControllerFile(const std::filesystem::path& path) {
     // Relative script paths are relative to the controller YAML; the child
     // runs in working_directory, so pass absolute paths.
     for (size_t i = 1; i < cfg.command.size(); ++i) {
-        fs::path p(cfg.command[i]);
+        auto p = fs::u8path(cfg.command[i]);
         if (p.extension() != ".py") {
             continue;
         }
@@ -482,9 +477,9 @@ ControllerConfig LoadControllerFile(const std::filesystem::path& path) {
             p = dir / p;
         }
         if (!fs::exists(p)) {
-            throw std::runtime_error(where + ": controller script not found: " + p.string());
+            throw std::runtime_error(where + ": controller script not found: " + p.u8string());
         }
-        cfg.command[i] = p.lexically_normal().string();
+        cfg.command[i] = p.lexically_normal().u8string();
     }
 
     if (root["control_dt"]) {
@@ -507,16 +502,16 @@ ControllerConfig LoadControllerFile(const std::filesystem::path& path) {
             throw std::runtime_error(where + ": timeout_ms must be > 0");
         }
     }
-    cfg.working_directory = dir.string();
+    cfg.working_directory = dir.u8string();
     if (root["working_directory"]) {
-        fs::path wd(root["working_directory"].as<std::string>());
+        auto wd = fs::u8path(root["working_directory"].as<std::string>());
         if (wd.is_relative()) {
             wd = dir / wd;
         }
         if (!fs::is_directory(wd)) {
-            throw std::runtime_error(where + ": working_directory does not exist: " + wd.string());
+            throw std::runtime_error(where + ": working_directory does not exist: " + wd.u8string());
         }
-        cfg.working_directory = wd.lexically_normal().string();
+        cfg.working_directory = wd.lexically_normal().u8string();
     }
 
     cfg.sensors = ReadElementLists(root["sensors"], where + ": sensors", false);
@@ -651,8 +646,9 @@ ExternalController::ExternalController(
     : config_(config) {
     label_ = config_.command.empty() ? std::string("controller") : config_.command.front();
     for (const auto& arg : config_.command) {
-        if (std::filesystem::path(arg).extension() == ".py") {
-            label_ = std::filesystem::path(arg).filename().string();
+        const auto path = std::filesystem::u8path(arg);
+        if (path.extension() == ".py") {
+            label_ = path.filename().u8string();
         }
     }
 

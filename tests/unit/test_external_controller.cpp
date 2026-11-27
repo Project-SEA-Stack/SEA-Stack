@@ -8,6 +8,7 @@
  *********************************************************************/
 
 #include "external_controller.h"
+#include "external_pto_yaml.h"
 
 #include "test_macros.h"
 
@@ -411,6 +412,22 @@ void TestYamlValidation(TestResults& test_results) {
                     "{\"gain\":2,\"name\":\"1.0\",\"on\":true,\"nested\":{\"list\":[1,2],\"text\":\"hi\"}}",
                 "config block -> JSON keeps nesting, quoted strings and booleans (" + cfg.config_json + ")");
     TEST_ASSERT(fs::path(cfg.command[1]).is_absolute(), "script path made absolute");
+    {
+        std::ofstream setup(dir / "case.setup.yaml");
+        setup << R"(external_pto:
+  link: PTO
+  command: [python, ctl.py]
+  config:
+    damping: 1.2345678901234567
+    label: 'quoted "text"'
+    series: [true, "1", 2]
+)";
+    }
+    seastack::infra::SetupConfig setup;
+    seastack::app::LoadExternalPtoFromSetupYaml(dir / "case.setup.yaml", setup);
+    TEST_ASSERT(setup.external_pto.config_json ==
+                    R"({"damping":1.2345678901234567,"label":"quoted \"text\"","series":[true,"1",2]})",
+                "external PTO config retains precision, escaping and scalar types");
     fs::remove_all(dir);
 }
 
