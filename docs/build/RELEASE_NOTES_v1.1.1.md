@@ -89,7 +89,11 @@ below applied.
   from 60 s to 80 s differs by 0.3% and float heave by at most 6 mm. The
   `rm3/mooring` demo sets `ramp_type: cosine` and runs entirely within its
   40 s ramp. Its PTO force changes by up to 15% of the peak value, mooring
-  line tension by up to 4% and float heave by up to 76 mm. For inputs written
+  line tension by up to 4% and float heave by up to 76 mm. Against the
+  original packaged reference, the float surge difference is 71 mm RMS
+  and 148 mm maximum over the 40 s run. Restoring the legacy linear
+  ramp on the same input reproduces the original surge to within 2 nm.
+  For inputs written
   by `features/MHKiT_writer.py`, check the emitted shape and duration and the
   resolved excitation method. Both DFT and table imports of a long-crested
   irregular record can use IRF excitation. Reassess start-up
@@ -153,10 +157,9 @@ These inputs produce errors that name the parameter, body or dataset.
 
 ## Other fixes
 
-- Campaigns: a failed cell has no power, and no annual energy estimate is
-  written when any cell failed. A missing or unreadable hydro template stops
-  the campaign. A campaign file in the base case directory (`case: .`) now
-  finds the model's geometry.
+- Campaigns: failed cells retain their status and have no reported power.
+  A missing or unreadable hydro template stops the campaign. A campaign file
+  in the base case directory (`case: .`) now finds the model's geometry.
 - The force callback no longer depends on the Chrono body names; it uses the
   BEM body order.
 - State-space radiation reports its fit. The start-up log gives the number
@@ -181,6 +184,13 @@ These inputs produce errors that name the parameter, body or dataset.
   cell. Extra cells outside the diagram do not invalidate the sum, and the
   supplied probabilities are not rescaled. Recheck older parallel summaries
   from interrupted runs or sweeps with closely spaced values.
+- The finer 5SA example has 56 cells and 34 positive scatter rows. Every
+  row has a distinct grid match below the steepness limit. Its weighted
+  energy covers the supplied probability mass of 0.885; no contribution
+  is estimated for the remaining 0.115.
+- External modules may omit `protocol` from a v1 initialization reply.
+  When present, it must be the integer `1`. A duplicate or malformed field,
+  or an unsupported version, stops initialization.
 
 ## Testing
 
@@ -200,6 +210,24 @@ These inputs produce errors that name the parameter, body or dataset.
   above.
 
 ## Known issues and limitations
+
+- **Campaign wave inputs.** A power-matrix axis changes the top-level wave
+  settings. It does not rescale explicit spectral partitions or an imported
+  elevation record, or turn still water into waves. With such a template,
+  different Hs and Tp labels can describe the same forcing even when the
+  workers succeed and all scatter rows match. Do not use those summaries
+  to infer performance across sea states. The finer 5SA example uses the
+  single-spectrum spreading template; the separate bimodal example defines
+  its own partitions.
+- **External evaluation replies.** The host's checks of `status` and `out`
+  do not distinguish top-level members from fields of the same name in
+  nested diagnostics. A malformed reply can be accepted as a force. Use
+  the documented top-level reply format.
+- **Excitation IRF input grids.** One retained time sample has zero
+  trapezoidal weight and can silently suppress wave excitation. The heading
+  fallback can use the first kernel when the number of IRF headings differs
+  from the heading grid. Verify that at least two lags remain after truncation
+  and that the excitation IRF heading dimension matches the BEM headings.
 
 - **Native hydraulic PTO accumulator clamping.** Each accumulator's oil
   volume is clamped to its physical range, but the opposite side still

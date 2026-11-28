@@ -94,6 +94,45 @@ python3 scripts/check_elf_portability.py /tmp/seastack-unpacked
 Expect `[OK] Package-relative RUNPATHs; Chrono/VSG stack resolves from the package`.
 Relocated runs must work with **no** `LD_LIBRARY_PATH`.
 
+**Linux build-tree tests.** If Chrono and VSG were installed outside the
+system library search path, CMake can configure successfully while CTest
+executables or their child `run_seastack` processes fail to load a library.
+Use the shared-library directories from the same two installations used to
+configure the build. For example, with `CHRONO_LIBDIR` and `VSG_LIBDIR`
+set to those directories, run from the source root:
+
+```bash
+(
+  export LD_LIBRARY_PATH="${VSG_LIBDIR:?}:${CHRONO_LIBDIR:?}"
+  export OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=1 MPLBACKEND=Agg
+  ldd build/bin/Release/run_seastack   # No "not found"; verify the resolved prefixes.
+  bash scripts/unix/ctest_suite.sh unit -j 4
+  bash scripts/unix/ctest_suite.sh regression --long -j 4
+  ctest --test-dir build -C Release -L '^external$' --output-on-failure
+)
+```
+
+Activate the qualification Python environment before configuring the build
+and running the tests. Record the interpreter, library prefixes and thread
+count with the results. Set `--long` for the intended suite only; it changes
+the simulated duration for tests that honour `SEASTACK_LONG_TESTS`.
+
+**Linux ZIP runtime.** Leave the build-tree subshell before testing the
+unpacked ZIP. Run the portability checker above, then start the executable
+in a fresh environment, for example:
+
+```bash
+env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C ldd "$unpacked/bin/run_seastack"
+env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C "$unpacked/bin/run_seastack" --doctor
+```
+
+Here `unpacked` is the absolute path containing `bin/` and `lib/`. Chrono,
+MoorDyn, VSG and its plugins, yaml-cpp, draco and glslang must resolve from
+that tree. On Ubuntu the loader, glibc, C++ and OpenMP runtimes, HDF5,
+Vulkan loader, X11 and their system dependencies can resolve from distribution
+packages. Record `readelf -dW` search paths and the resolved library paths;
+investigate any unresolved library or path into a development installation.
+
 **macOS clean-machine test.** Build-machine paths still exist on the build
 machine, so a normal run can hide a missing library. Run the unpacked package
 under a sandbox that denies reads of the source tree, Homebrew, and the Vulkan
