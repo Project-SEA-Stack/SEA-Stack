@@ -272,6 +272,11 @@ These inputs produce errors that name the parameter, body or dataset.
   fairlead tension read MoorDyn's output file from the current run (and
   looked for it in the wrong folder, so it was never compared). It is replaced
   by line 4 maximum tension read from the reference results file.
+- The `rm3/mooring` packaged reference was regenerated with the cosine ramp
+  that the case requests (see the excitation ramp correction above and the
+  case's `expected/BASELINE.txt`). It is a deterministic regression reference
+  for v1.1.1, not an independent validation of the surge response. The
+  comparison tolerance is unchanged.
 - Duplicate regression sweeps were removed. CTest labels select test suites
   exactly, and every test has a time limit.
 - New tests cover body association, the complete-body-set check, BEM dataset
