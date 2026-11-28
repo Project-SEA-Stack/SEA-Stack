@@ -91,6 +91,11 @@ Use `--update-baseline` to copy the case’s latest `outputs/results.*.h5` into
 `demos/<model>/<case>/expected/baseline.h5` after a successful run (refresh
 pinned references when the solver or wave settings change).
 
+A case fails when it has no reference under `expected/`, when its reference
+lacks one of the case's signals, or when its signal adapter raises an error;
+a run is never compared with itself. `--rm3-regular` has no packaged
+reference and therefore fails until one is added.
+
 ## Requirements
 
 - Python 3.10 or newer

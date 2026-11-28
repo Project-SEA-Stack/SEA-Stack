@@ -265,6 +265,13 @@ These inputs produce errors that name the parameter, body or dataset.
   every sample present, finite and increasing, with errors reported in
   physical units (RMS and maximum). A truncated or empty history no longer
   passes, and numerical checks no longer depend on the plotting libraries.
+- The packaged demo runner (`run_tests.py`) now fails a case that has no
+  reference, a reference that lacks one of the case's signals, or a signal
+  adapter that raises an error. v1.1.0 compared the run with itself, skipped
+  the signal or fell back to a different signal. The RM3 mooring check of
+  fairlead tension read MoorDyn's output file from the current run (and
+  looked for it in the wrong folder, so it was never compared). It is replaced
+  by line 4 maximum tension read from the reference results file.
 - Duplicate regression sweeps were removed. CTest labels select test suites
   exactly, and every test has a time limit.
 - New tests cover body association, the complete-body-set check, BEM dataset

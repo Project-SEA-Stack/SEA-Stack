@@ -153,6 +153,10 @@ def run_case(exe: str, model: str, test_type: str, tol: float, update_baseline: 
 			)
 	# 2) compare
 	ref = find_ref(model, test_type)
+	if ref is None:
+		print(f"FAIL | {model}/{test_type} | no reference under expected/; a run is not compared with itself",
+			file=sys.stderr)
+		return 1
 	outputs_h5_found = _find_output_h5(model, test_type)
 	outputs_h5 = outputs_h5_found.resolve() if outputs_h5_found else (DEMOS_DIR / model / test_type / "outputs" / "results.still.h5").resolve()
 	plots_dir = (DEMOS_DIR / model / test_type / "outputs" / "plots").resolve()
@@ -181,10 +185,12 @@ def run_case(exe: str, model: str, test_type: str, tol: float, update_baseline: 
 				single = getattr(adapter, "select_signal", None)
 				if multi is not None:
 					sim_signals = multi(outputs_h5)
-					ref_signals = multi(Path(ref)) if ref else sim_signals
+					ref_signals = multi(Path(ref))
 					status = 0
 					for name, (t_sim, y_sim, y_label) in sim_signals.items():
 						if name not in ref_signals:
+							print(f"FAIL | {model}/{test_type} | reference has no '{name}' signal", file=sys.stderr)
+							status = 1
 							continue
 						t_ref, y_ref, _ = ref_signals[name]
 						ref_on_sim = np.interp(t_sim, t_ref, y_ref)
@@ -211,11 +217,8 @@ def run_case(exe: str, model: str, test_type: str, tol: float, update_baseline: 
 					return status
 				if single is not None:
 					t_sim, y_sim, y_label = single(outputs_h5)
-					if ref:
-						t_ref, y_ref, _ = single(Path(ref))
-						ref_on_sim = np.interp(t_sim, t_ref, y_ref)
-					else:
-						ref_on_sim = y_sim.copy()
+					t_ref, y_ref, _ = single(Path(ref))
+					ref_on_sim = np.interp(t_sim, t_ref, y_ref)
 					rms_rel = rms_relative_error(ref_on_sim, y_sim)
 					result = "PASS" if rms_rel <= tol else "FAIL"
 					print(f"{result} | N={len(t_sim)} | RMSrel={rms_rel:.6f} | tol={tol:.6f}")
@@ -235,8 +238,9 @@ def run_case(exe: str, model: str, test_type: str, tol: float, update_baseline: 
 					)
 					return 0 if result == "PASS" else 1
 			except Exception as e:
-				if quiet:
-					print(f"Adapter compare failed for {model}/{test_type}: {e}", file=sys.stderr)
+				# Do not fall back to a different signal.
+				print(f"FAIL | {model}/{test_type} | adapter comparison failed: {e}", file=sys.stderr)
+				return 1
 	# Default path (legacy adapter mode)
 	# Use explicit simple-mode compare for all other tests too (heave of first body by default)
 	outputs_h5_found = _find_output_h5(model, test_type)
