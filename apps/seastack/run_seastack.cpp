@@ -26,7 +26,7 @@ namespace {
 
 static void PrintBanner() noexcept { seastack::infra::cli::ShowBanner(); }
 
-static void PrintVersion() noexcept { seastack::infra::cli::LogInfo(std::string(SEASTACK_NAME) + " version " + SEASTACK_VERSION); }
+static void PrintVersion() noexcept { seastack::infra::cli::LogInfo(std::string(SEASTACK_NAME) + " version " + SEASTACK_VERSION_FULL); }
 
 static void PrintInfo() noexcept { seastack::infra::cli::ShowBanner(); }
 
@@ -341,7 +341,7 @@ int main(int argc, char* argv[]) {
         if (!args.quiet && !args.nobanner) {
             seastack::infra::cli::ShowBannerCompact();
         }
-        seastack::infra::debug::LogDebug(std::string("[startup] SEA-Stack v") + SEASTACK_VERSION +
+        seastack::infra::debug::LogDebug(std::string("[startup] SEA-Stack v") + SEASTACK_VERSION_FULL +
             " — power matrix mode");
 
         seastack::app::InitChronoEnvironment();

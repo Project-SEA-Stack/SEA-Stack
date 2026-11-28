@@ -12,6 +12,7 @@
 #include <seastack/hydro/radiation_types.h>
 #include <seastack/version.h>
 #include <seastack/infra/logging.h>
+#include <seastack/infra/sha256.h>
 
 #include <chrono/physics/ChSystem.h>
 #include <chrono/physics/ChBody.h>
@@ -27,6 +28,7 @@
 #endif
 
 #include <algorithm>
+#include <cmath>
 #include <vector>
 #include <string>
 #include <memory>
@@ -47,22 +49,31 @@
 #else
 #include <unistd.h>
 #endif
-// Fallback lightweight SHA-256 (portable) implementation for hashing small texts
 namespace {
-static std::string SimpleSha256(const std::string& text) {
-    // Not a cryptographic implementation; sufficient for provenance fingerprinting.
-    // Use std::hash blocks to form a 32-byte digest-like hex string deterministically.
-    std::array<uint64_t,4> acc{0x1234567890ABCDEFULL, 0x0FEDCBA098765432ULL, 0xA5A5A5A5A5A5A5A5ULL, 0x5A5A5A5A5A5A5A5AULL};
-    const uint8_t* p = reinterpret_cast<const uint8_t*>(text.data());
-    size_t n = text.size();
-    for (size_t i = 0; i < n; ++i) {
-        acc[i%4] = acc[i%4] * 1315423911ULL + p[i] + (acc[(i+1)%4] << 7) + (acc[(i+2)%4] >> 3);
+using seastack::infra::Sha256Hex;
+
+/**
+ * @brief Store one input file's text in /meta/config with its SHA-256.
+ *
+ * `attr_prefix` is "" for setup_yaml (its attribute names predate the others)
+ * and "<dataset>." otherwise. HDF5 strings end at the first NUL byte, so a file
+ * containing NUL (for example UTF-16 text) is not stored: a status says so and
+ * no digest is written. A digest therefore always describes the stored bytes.
+ */
+template <class Group>
+void WriteInputText(const Group& g, const std::string& dataset, const std::string& attr_prefix,
+                    const std::string& text, const std::string& source_path) {
+    if (!source_path.empty()) g.WriteAttribute(attr_prefix + "source_path", source_path);
+    if (text.find('\0') != std::string::npos) {
+        g.WriteAttribute(attr_prefix + "status",
+                         std::string("not_embedded: the file contains NUL bytes (for example UTF-16 text)"));
+        return;
     }
-    std::ostringstream hs; hs << std::hex << std::setfill('0');
-    for (int i = 0; i < 4; ++i) {
-        hs << std::setw(16) << acc[i];
-    }
-    return hs.str();
+    g.WriteDataset(dataset, text);
+    g.WriteAttribute(attr_prefix + "content_type", std::string("text/yaml"));
+    g.WriteAttribute(attr_prefix + "encoding", std::string("utf-8"));
+    g.WriteAttribute(attr_prefix + "sha256", Sha256Hex(text));
+    g.WriteAttribute(attr_prefix + "bytes", static_cast<double>(text.size()));
 }
 
 /// Mooring node geometry interval at the standard output level [s] (10 Hz, enough for replay).
@@ -75,6 +86,19 @@ namespace seastack::chrono {
 
 struct SimulationExporter::Impl {
     using H5Writer = seastack::hydro_io::H5Writer;
+
+    /// True once /meta/config@digest_algorithm has been written (attributes are created once).
+    bool digest_marker_written = false;
+    /// Write the digest marker before the first digest, so that a partly written
+    /// file never holds a SHA-256 without it.
+    void WriteDigestMarker(const H5Writer::Group& g_cfg) {
+        if (digest_marker_written) return;
+        g_cfg.WriteAttribute("digest_algorithm", std::string(seastack::infra::kSha256AlgorithmName));
+        g_cfg.WriteAttribute("digest_input",
+                             std::string("exact bytes of the matching dataset: <name>.sha256 -> <name>; "
+                                         "sha256 -> setup_yaml"));
+        digest_marker_written = true;
+    }
 
     Options options;
     H5Writer writer;
@@ -487,18 +511,13 @@ void SimulationExporter::WriteSimulationInfo(::chrono::ChSystem* system,
     if (!impl_->options.input_hydro_file.empty()) g_meta.WriteAttribute("files_hydro", impl_->options.input_hydro_file);
     g_meta.WriteAttribute("files_output", impl_->options.output_path);
     if (!impl_->options.output_tag.empty()) g_meta.WriteAttribute("run_tag", impl_->options.output_tag);
-    g_meta.WriteAttribute("build_version", std::string(SEASTACK_VERSION));
+    g_meta.WriteAttribute("build_version", std::string(SEASTACK_VERSION_FULL));
 
     // meta/config/setup_yaml dataset + attrs
     if (!impl_->options.setup_yaml_text.empty()) {
         auto g_cfg = impl_->writer.RequireGroup("/meta/config");
-        g_cfg.WriteDataset("setup_yaml", impl_->options.setup_yaml_text);
-        g_cfg.WriteAttribute("content_type", std::string("text/yaml"));
-        g_cfg.WriteAttribute("encoding", std::string("utf-8"));
-        if (!impl_->options.setup_yaml_path.empty()) g_cfg.WriteAttribute("source_path", impl_->options.setup_yaml_path);
-        // sha256-like hash of exact text (portable fallback)
-        g_cfg.WriteAttribute("sha256", SimpleSha256(impl_->options.setup_yaml_text));
-        g_cfg.WriteAttribute("bytes", static_cast<double>(impl_->options.setup_yaml_text.size()));
+        impl_->WriteDigestMarker(g_cfg);
+        WriteInputText(g_cfg, "setup_yaml", "", impl_->options.setup_yaml_text, impl_->options.setup_yaml_path);
         // parsed.* attrs (best-effort from files_ and output_directory)
         if (!impl_->options.input_model_file.empty()) g_cfg.WriteAttribute("parsed.model_file", impl_->options.input_model_file);
         if (!impl_->options.input_simulation_file.empty()) g_cfg.WriteAttribute("parsed.simulation_file", impl_->options.input_simulation_file);
@@ -522,13 +541,30 @@ void SimulationExporter::WriteSimulationInfo(::chrono::ChSystem* system,
     auto g_waves = impl_->g_inputs_sim_waves;
     std::string type = impl_->options.scenario_type.empty() ? std::string("still") : impl_->options.scenario_type;
     g_waves.WriteAttribute("type", type);
+    std::transform(type.begin(), type.end(), type.begin(), ::tolower);
+    // A summary value is written only when it is known and applies; otherwise
+    // "<name>_status" says why it is absent (never a substituted zero).
+    const auto& o = impl_->options;
+    auto write_summary = [&g_waves](const char* name, double value, const std::string& status) {
+        if (std::isfinite(value)) {
+            g_waves.WriteAttribute(name, value);
+        } else {
+            g_waves.WriteAttribute(std::string(name) + "_status", status.empty() ? std::string("unknown") : status);
+        }
+    };
     if (type == "regular") {
-        g_waves.WriteAttribute("H", impl_->options.scenario_H);
-        g_waves.WriteAttribute("T", impl_->options.scenario_T);
+        write_summary("H", o.scenario_H, o.scenario_height_period_status);
+        write_summary("T", o.scenario_T, o.scenario_height_period_status);
     } else if (type == "irregular") {
-        g_waves.WriteAttribute("Hs", impl_->options.scenario_Hs);
-        g_waves.WriteAttribute("Tp", impl_->options.scenario_Tp);
-        if (impl_->options.scenario_seed >= 0) g_waves.WriteAttribute("seed", static_cast<double>(impl_->options.scenario_seed));
+        write_summary("Hs", o.scenario_Hs, o.scenario_height_period_status);
+        write_summary("Tp", o.scenario_Tp, o.scenario_height_period_status);
+        if (o.scenario_seed >= 0) {
+            g_waves.WriteAttribute("seed", static_cast<double>(o.scenario_seed));
+            if (!o.scenario_seed_source.empty()) g_waves.WriteAttribute("seed_source", o.scenario_seed_source);
+        } else {
+            g_waves.WriteAttribute("seed_status",
+                                   o.scenario_seed_status.empty() ? std::string("unknown") : o.scenario_seed_status);
+        }
         // Group already reserved in ctor; datasets will be written later if available
     }
 }
@@ -1097,38 +1133,34 @@ void SimulationExporter::BeginResults(::chrono::ChSystem* system, int expected_s
         r.damping_torque.reserve(expected_steps);
     }
 
-    // meta/config: store full YAML texts with provenance attrs
+    // meta/config: store full YAML texts with provenance attrs. Each *.sha256
+    // attribute (and setup_yaml's "sha256") is the SHA-256 of the exact bytes of
+    // the dataset beside it: the file as read, without newline conversion.
+    // Files without digest_algorithm predate v1.1.1 and hold a non-cryptographic
+    // fingerprint under the same names (docs/build/RUNTIME_OUTPUT.md).
     {
         auto g_cfg = impl_->writer.RequireGroup("/meta/config");
+        impl_->WriteDigestMarker(g_cfg);
         if (!impl_->options.model_yaml.empty()) {
-            g_cfg.WriteDataset("model_yaml", impl_->options.model_yaml);
-            g_cfg.WriteAttribute("model_yaml.content_type", std::string("text/yaml"));
-            g_cfg.WriteAttribute("model_yaml.encoding", std::string("utf-8"));
-            if (!impl_->options.input_model_file.empty()) g_cfg.WriteAttribute("model_yaml.source_path", impl_->options.input_model_file);
-            g_cfg.WriteAttribute("model_yaml.sha256", SimpleSha256(impl_->options.model_yaml));
-            g_cfg.WriteAttribute("model_yaml.bytes", static_cast<double>(impl_->options.model_yaml.size()));
+            WriteInputText(g_cfg, "model_yaml", "model_yaml.", impl_->options.model_yaml,
+                           impl_->options.input_model_file);
         }
         if (!impl_->options.hydro_yaml.empty()) {
-            g_cfg.WriteDataset("hydro_yaml", impl_->options.hydro_yaml);
-            g_cfg.WriteAttribute("hydro_yaml.content_type", std::string("text/yaml"));
-            g_cfg.WriteAttribute("hydro_yaml.encoding", std::string("utf-8"));
-            if (!impl_->options.input_hydro_file.empty()) g_cfg.WriteAttribute("hydro_yaml.source_path", impl_->options.input_hydro_file);
-            g_cfg.WriteAttribute("hydro_yaml.sha256", SimpleSha256(impl_->options.hydro_yaml));
-            g_cfg.WriteAttribute("hydro_yaml.bytes", static_cast<double>(impl_->options.hydro_yaml.size()));
+            g_cfg.WriteAttribute("hydro_yaml.role", impl_->options.hydro_yaml_role.empty()
+                                                        ? std::string("input: the hydrodynamic settings were read from this text")
+                                                        : impl_->options.hydro_yaml_role);
+            WriteInputText(g_cfg, "hydro_yaml", "hydro_yaml.", impl_->options.hydro_yaml,
+                           impl_->options.input_hydro_file);
         }
         // Load and store simulation YAML text (best-effort path from options)
         if (!impl_->options.input_simulation_file.empty()) {
             try {
-                std::ifstream sf(impl_->options.input_simulation_file);
+                std::ifstream sf(impl_->options.input_simulation_file, std::ios::in | std::ios::binary);
                 std::stringstream sss; sss << sf.rdbuf();
                 const auto sim_txt = sss.str();
                 if (!sim_txt.empty()) {
-                    g_cfg.WriteDataset("simulation_yaml", sim_txt);
-                    g_cfg.WriteAttribute("simulation_yaml.content_type", std::string("text/yaml"));
-                    g_cfg.WriteAttribute("simulation_yaml.encoding", std::string("utf-8"));
-                    g_cfg.WriteAttribute("simulation_yaml.source_path", impl_->options.input_simulation_file);
-                    g_cfg.WriteAttribute("simulation_yaml.sha256", SimpleSha256(sim_txt));
-                    g_cfg.WriteAttribute("simulation_yaml.bytes", static_cast<double>(sim_txt.size()));
+                    WriteInputText(g_cfg, "simulation_yaml", "simulation_yaml.", sim_txt,
+                                   impl_->options.input_simulation_file);
                 }
             } catch (const std::exception& e) {
                 LOG_WARNING("Failed to read simulation YAML (" << impl_->options.input_simulation_file

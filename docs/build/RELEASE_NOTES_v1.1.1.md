@@ -135,6 +135,25 @@ These inputs produce errors that name the parameter, body or dataset.
   contradicts the `bodyN` group, a time vector with fewer than two samples or
   not increasing, or body time grids that differ where a method uses a
   shared grid.
+- Hydro YAML: any key that SEA-Stack does not read. v1.1.0 used the default
+  for unknown, misspelt and misplaced keys: it warned for unknown body and
+  `hydrostatics` keys and skipped the others without a message, so `wavez:`
+  ran in still water and `directon: 30` ran at 0°. The error gives the file,
+  the line, the key path and the keys accepted at that place. A file holds one
+  YAML document with one top-level key, `hydrodynamics:`; a misspelt or
+  repeated root and any other top-level entry are also errors. A scalar value
+  on a block key (`taper: true`, `diagnostics: true`) is rejected; v1.1.0
+  ignored it. Giving the radiation method twice, as `radiation.method` and as
+  the older global `radiation_method`, is rejected. No shipped or example hydro
+  file is affected. If an older study's hydro file now stops, its earlier
+  results used the default for the reported setting.
+- Hydro YAML: two forms that v1.1.0 accepted without a message are now read
+  as written, which changes results for files that use them. A section header
+  followed by a comment (`waves:  # regular sea`) was ignored with its whole
+  section, so the run used still water or the default radiation; the section
+  is now read. A global key such as `nonlinear_hydrostatics` after a section
+  was ignored; it now applies. No shipped or example hydro file uses either
+  form. A UTF-8 byte-order mark at the start of the file is accepted.
 - Hydro YAML: a body entry without a name, or an empty `h5_file`.
 - Hydro YAML: `include_radiation: false` or `include_excitation: false` on a
   body. v1.1.0 accepted both and ignored them; radiation and excitation were
@@ -169,6 +188,29 @@ These inputs produce errors that name the parameter, body or dataset.
   without a retained model, whose term is omitted as in v1.1.0. The fitted models
   and results are unchanged. `r2_threshold` sets only which fits are reported:
   the fitter keeps the best fit up to `max_order`, as before.
+- Results files: the `*.sha256` attributes under `/meta/config` are now
+  SHA-256 digests of the exact bytes stored beside them, marked by
+  `digest_algorithm = SHA-256`. An input file containing NUL bytes (for
+  example UTF-16 text) is not stored; a `status` attribute says so. Earlier files hold a non-cryptographic
+  fingerprint under the same names; [RUNTIME_OUTPUT.md](RUNTIME_OUTPUT.md)
+  shows how to recompute it. The hydro and setup YAML are now embedded as well
+  as the model and simulation YAML; for a campaign cell the hydro text is
+  marked as the template. `/inputs/simulation/waves` now records `H`, `T` or
+  `Hs`, `Tp` and the seed actually used, or states why a value does not apply.
+  v1.1.0 wrote 0 for the height and period of every run.
+- Version identity: `--version`, `--doctor`, the log file and the results
+  file report the full version, including a pre-release suffix such as
+  `-rc.1`. The log file header reported `unknown` in v1.1.0.
+- C++ interface: members new in v1.1.1 are last in their structures
+  (`HydroSystemConfig::excitation_ramp_shape`; the provenance and wave-status
+  members of `SimulationExporter::Options`), so v1.1.0 code that initialises
+  them positionally still compiles with the same meaning. The
+  `SimulationExporter::Options` wave summary values `scenario_H`, `scenario_T`,
+  `scenario_Hs` and `scenario_Tp` now default to NaN, meaning "not known";
+  a caller that leaves them unset gets a `_status` attribute instead of 0. As
+  for any release, code linked against the SEA-Stack libraries must be
+  rebuilt: the libraries are static and their layout changes between
+  releases.
 
 ## External modules and power matrices
 
@@ -267,6 +309,15 @@ These inputs produce errors that name the parameter, body or dataset.
   threshold. v1.1.0 omitted the same terms without reporting them. On the IEA
   sphere demos, only the yaw-yaw kernel is below the 0.99 threshold
   (R² = 0.912).
+- **Model and simulation YAML keys.** These files are read by Chrono's YAML
+  parser, which ignores keys it does not know. A misspelt optional key keeps
+  its default without a message: for example a TSDA with
+  `damping_coeficient` has no damping. Check spelling in these files; strict
+  checking of the hydro YAML (above) does not cover them.
+- **Windows: Vulkan loader required.** `run_seastack.exe` needs `vulkan-1.dll`
+  to start, also with `--nogui`. GPU drivers normally install it; on a
+  machine without one, install the Vulkan Runtime (see the package's
+  `QUICKSTART_RELEASE.txt`). Without it the program cannot start.
 - **Chrono builds require HydroIO.** A build with `SEASTACK_ENABLE_CHRONO=ON`
   and `SEASTACK_ENABLE_HYDRO_IO=OFF` does not compile, as in v1.1.0. Builds
   without Chrono can omit HydroIO.

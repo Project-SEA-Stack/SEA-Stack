@@ -104,7 +104,8 @@ static bool ResolveInputFiles(const std::filesystem::path& input_dir,
                       const std::string& sim_file_arg,
                       std::string& model_file, 
                       std::string& sim_file, 
-                      SetupConfig& setup_config) {
+                      SetupConfig& setup_config,
+                      std::string& setup_file) {
     
     seastack::infra::debug::LogDebug("Checking for setup file...");
     auto setup_file_path = FindSetupFile(input_dir);
@@ -113,6 +114,7 @@ static bool ResolveInputFiles(const std::filesystem::path& input_dir,
     if (!setup_file_path.empty()) {
         seastack::infra::debug::LogDebug(std::string("Setup file found: ") + setup_file_path.generic_string());
         using_setup_file = true;
+        setup_file = setup_file_path.generic_string();
         setup_config = ParseSetupFile(setup_file_path);
         seastack::infra::debug::LogDebug("Setup file loaded");
 #ifdef SEASTACK_HAVE_EXTERNAL
@@ -438,7 +440,7 @@ int RunFromYAML(int argc, char* argv[]) {
         if (!quiet_mode && !nobanner) {
             seastack::infra::cli::ShowBannerCompact();
         }
-        seastack::infra::debug::LogDebug(std::string("[startup] SEA-Stack v") + SEASTACK_VERSION + " starting");
+        seastack::infra::debug::LogDebug(std::string("[startup] SEA-Stack v") + SEASTACK_VERSION_FULL + " starting");
 
         // -----------------------------------------------------------------
         // 4. Configure Chrono data path (shared with campaign/run-cell modes)
@@ -451,8 +453,9 @@ int RunFromYAML(int argc, char* argv[]) {
         std::string model_file;
         std::string sim_file;
         SetupConfig setup_config;
+        std::string setup_file;  // setup YAML found in the input directory, if any
         
-        if (!ResolveInputFiles(input_dir, model_file_arg, sim_file_arg, model_file, sim_file, setup_config)) {
+        if (!ResolveInputFiles(input_dir, model_file_arg, sim_file_arg, model_file, sim_file, setup_config, setup_file)) {
             seastack::infra::cli::LogError("[startup] Input file resolution failed. Check that the input directory contains valid YAML files.");
             seastack::infra::Shutdown();
             return 1;
@@ -478,6 +481,7 @@ int RunFromYAML(int argc, char* argv[]) {
         SingleRunConfig run_config;
         run_config.model_file      = model_file;
         run_config.simulation_file = sim_file;
+        run_config.setup_file      = setup_file;
 
         if (setup_config.has_hydro_file) {
             run_config.hydro_source = (std::filesystem::path(input_directory) / setup_config.hydro_file).generic_string();

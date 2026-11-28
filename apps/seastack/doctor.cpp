@@ -4,7 +4,7 @@
  *
  * ## What --doctor checks
  *   1. Executable startup (trivial — confirms the process reached this code)
- *   2. Version / build info (SEASTACK_VERSION, build type, Chrono version)
+ *   2. Version / build info (SEASTACK_VERSION_FULL, build type, Chrono version)
  *   3. Package root detection (exe-relative data/chrono directory)
  *   4. Expected package paths (data/chrono/, demos/)
  *   5. Writable output directory (temp-file probe in cwd)
@@ -37,8 +37,8 @@
 #include <string>
 #include <vector>
 
-#ifndef SEASTACK_VERSION
-#define SEASTACK_VERSION "unknown"
+#ifndef SEASTACK_VERSION_FULL
+#define SEASTACK_VERSION_FULL "unknown"
 #endif
 #ifndef SEASTACK_BUILD_TYPE
 #define SEASTACK_BUILD_TYPE "unknown"
@@ -113,7 +113,7 @@ DoctorCheck CheckExecutableStartup() {
 }
 
 DoctorCheck CheckVersionInfo() {
-    std::string ver = SEASTACK_VERSION;
+    std::string ver = SEASTACK_VERSION_FULL;
     std::string build = SEASTACK_BUILD_TYPE;
     std::string chrono = CHRONO_VERSION;
 
@@ -301,7 +301,7 @@ bool WriteDiagnosticsFile(const std::string& path,
     f << "============================\n";
     f << "Timestamp:       " << Now_ISO8601() << "\n";
     f << "Platform:        " << seastack::infra::GetPlatformSummary() << "\n";
-    f << "SEA-Stack:       " << SEASTACK_VERSION << " (" << SEASTACK_BUILD_TYPE << ")\n";
+    f << "SEA-Stack:       " << SEASTACK_VERSION_FULL << " (" << SEASTACK_BUILD_TYPE << ")\n";
     f << "Chrono:          " << CHRONO_VERSION << "\n";
     f << "Executable:      " << seastack::infra::GetExecutablePath() << "\n";
     f << "Exe directory:   " << seastack::infra::GetExecutableDirectory() << "\n";
@@ -349,7 +349,7 @@ int RunDoctor(const std::string& /*exe_path*/) {
     platform = "Linux";
 #endif
 
-    std::cout << "\nSEA-Stack Doctor  (v" << SEASTACK_VERSION
+    std::cout << "\nSEA-Stack Doctor  (v" << SEASTACK_VERSION_FULL
               << ", " << SEASTACK_BUILD_TYPE << ", " << platform << ")\n";
     std::cout << "=============================================\n";
 

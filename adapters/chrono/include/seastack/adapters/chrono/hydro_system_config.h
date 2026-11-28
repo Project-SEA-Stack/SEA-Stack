@@ -40,8 +40,6 @@ struct HydroSystemConfig {
         seastack::hydro::ExcitationMethod::kAuto;
     seastack::hydro::ExcitationInterpolation excitation_interpolation =
         seastack::hydro::ExcitationInterpolation::kCartesian;
-    /// Excitation ramp shape; unset keeps the excitation method's default.
-    std::optional<seastack::hydro::RampShape> excitation_ramp_shape;
 
     // Radiation
     double radiation_truncation_time = 0.0;
@@ -71,6 +69,11 @@ struct HydroSystemConfig {
 #ifdef SEASTACK_HAVE_MOORDYN
     seastack::mooring::MoorDynConfig moordyn_config;
 #endif
+
+    // Added in v1.1.1. Kept last so that existing positional (brace)
+    // initialisers of the members above still compile with the same meaning.
+    /// Excitation ramp shape; unset keeps the excitation method's default.
+    std::optional<seastack::hydro::RampShape> excitation_ramp_shape;
 };
 
 }  // namespace seastack::chrono

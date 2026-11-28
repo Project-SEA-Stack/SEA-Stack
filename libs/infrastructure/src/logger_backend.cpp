@@ -3,6 +3,9 @@
  * @brief Implementation of the LoggerBackend class
  */
 
+// version.h first: logging.h defines an "unknown" fallback for SEASTACK_VERSION.
+#include <seastack/version.h>
+
 #include "logger_backend.h"
 #include <seastack/infra/logging.h>
 #include <iostream>
@@ -27,9 +30,9 @@
 #include <errno.h>
 #endif
 
-// Version information - defined by the build system via config.h/version.h
-#ifndef SEASTACK_VERSION
-    #define SEASTACK_VERSION "unknown"
+// Version information from the generated version.h (build tree).
+#ifndef SEASTACK_VERSION_FULL
+    #define SEASTACK_VERSION_FULL "unknown"
 #endif
 #ifndef SEASTACK_BUILD_TYPE
     #define SEASTACK_BUILD_TYPE "unknown"
@@ -391,7 +394,7 @@ std::string LoggerBackend::CreateLogHeader() {
     ss << " SEA-Stack Simulation Log\n";
     ss << "============================================================\n";
     ss << " Executable:          " << executable_name_ << "\n";
-    ss << " SEA-Stack version:   " << SEASTACK_VERSION << "\n";
+    ss << " SEA-Stack version:   " << SEASTACK_VERSION_FULL << "\n";
     ss << " Build type:          " << SEASTACK_BUILD_TYPE << "\n";
     ss << " Platform:            ";
 #ifdef _WIN32

@@ -18,6 +18,14 @@ macOS first run:
   All libraries, including the MoltenVK Vulkan driver for the 3D window, are
   bundled in lib/; no Homebrew or Vulkan SDK install is needed.
 
+Windows first run:
+  bin\run_seastack.exe needs the Vulkan loader (vulkan-1.dll) to start, also
+  with --nogui, --version and --doctor. It is not in the package; GPU drivers
+  normally install it. On a virtual machine, server or remote session without
+  a GPU driver, install the Vulkan Runtime from LunarG
+  (https://vulkan.lunarg.com/sdk/home) first. Without the loader the program
+  cannot start, so --doctor cannot report the cause.
+
 Example (from package root):
   Windows:      bin\run_seastack.exe demos\5sa\bimodal
   macOS/Linux:  ./bin/run_seastack demos/5sa/bimodal

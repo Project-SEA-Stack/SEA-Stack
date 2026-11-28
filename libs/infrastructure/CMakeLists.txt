@@ -5,6 +5,7 @@
 add_library(seastack_infra STATIC
     src/logging.cpp
     src/logger_backend.cpp
+    src/sha256.cpp
     src/yaml_discovery.cpp
 )
 add_library(SEAStack::Infra ALIAS seastack_infra)

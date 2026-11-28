@@ -131,6 +131,44 @@ static std::string ReadEntireFileUtf8(const std::string& path) {
     return ss.str();
 }
 
+/// Wave height, period and seed for /inputs/simulation/waves, from the parsed
+/// settings of the sea at t = 0. A value that does not apply or is not known is
+/// left unset, and its status says why; nothing is reported as zero.
+static void FillWaveSummary(const seastack::hydro::WaveSettings& ws,
+                            seastack::chrono::SimulationExporter::Options& opts) {
+    std::string type = ws.type;
+    std::transform(type.begin(), type.end(), type.begin(), ::tolower);
+    if (type.empty() || type == "still" || type == "no_wave" || type == "still_ci") {
+        return;  // still water: no height, period or seed
+    }
+    // An eta file defines the sea whatever the wave type (CreateWaveFromSettings).
+    if (!ws.eta_file.empty()) {
+        opts.scenario_height_period_status =
+            "not_applicable: sea defined by the imported elevation record " + ws.eta_file;
+        opts.scenario_seed_status = "not_applicable: an imported elevation record has no random phases";
+        return;
+    }
+    if (type == "regular") {
+        if (ws.height > 0.0) opts.scenario_H = ws.height;
+        if (ws.period > 0.0) opts.scenario_T = ws.period;
+        return;
+    }
+    if (type != "irregular") {
+        return;
+    }
+    if (!ws.partitions.empty()) {
+        opts.scenario_height_period_status = "not_applicable: sea defined by " +
+                                             std::to_string(ws.partitions.size()) +
+                                             " spectral partitions (see hydro_yaml)";
+    } else {
+        if (ws.height > 0.0) opts.scenario_Hs = ws.height;
+        if (ws.period > 0.0) opts.scenario_Tp = ws.period;
+    }
+    // The seed the wave model uses (an unset seed falls back to a fixed default).
+    opts.scenario_seed = seastack::chrono::SeaStateDefinitionFromYAML(ws).seed;
+    opts.scenario_seed_source = ws.seed > 0 ? "input" : "default";
+}
+
 // Thin subclass of ChParserMbsYAML that exposes the protected
 // m_script_directory member so relative mesh paths resolve correctly.
 namespace {
@@ -571,17 +609,22 @@ SingleRunResult RunSingleCase(const SingleRunConfig& config) {
 #endif
 
         std::string hydro_file_path;  // non-empty only when source is a file
+        std::string hydro_yaml_text;  // text of hydro_file_path, read when the settings were parsed
         bool hydro_data_ready = false;
 
         if (auto* path_ptr = std::get_if<std::string>(&config.hydro_source)) {
             hydro_file_path = *path_ptr;
             if (!hydro_file_path.empty()) {
+                hydro_yaml_text = ReadEntireFileUtf8(hydro_file_path);
                 hydro_data = ReadHydroYAML(hydro_file_path);
                 hydro_data_ready = true;
             }
         } else if (auto* data_ptr = std::get_if<YAMLHydroData>(&config.hydro_source)) {
             hydro_data = *data_ptr;
             hydro_file_path = config.hydro_yaml_path;
+            hydro_yaml_text = !config.hydro_yaml_text.empty()   ? config.hydro_yaml_text
+                              : !hydro_file_path.empty() ? ReadEntireFileUtf8(hydro_file_path)
+                                                         : std::string();
             hydro_data_ready = true;
         }
 
@@ -962,6 +1005,30 @@ SingleRunResult RunSingleCase(const SingleRunConfig& config) {
                             std::string("[startup] Could not read model file for exporter (damping recovery / provenance): ")
                             + config.model_file);
                     }
+                }
+                // Hydro and setup YAML (provenance). A campaign cell runs the template
+                // with its wave settings replaced; the text is then labelled as a
+                // template, and /inputs/simulation/waves records the simulated sea.
+                if (hydro_data_ready && !hydro_file_path.empty()) {
+                    if (!hydro_yaml_text.empty()) {
+                        exp_opts.hydro_yaml = hydro_yaml_text;
+                        if (std::holds_alternative<YAMLHydroData>(config.hydro_source)) {
+                            exp_opts.hydro_yaml_role =
+                                "template: the campaign cell replaced waves.height, waves.period, "
+                                "waves.direction and waves.seed in these settings; "
+                                "/inputs/simulation/waves records the simulated sea";
+                        }
+                    } else {
+                        seastack::infra::cli::LogWarning(
+                            "[startup] Could not read hydro file for provenance: " + hydro_file_path);
+                    }
+                }
+                if (!config.setup_file.empty()) {
+                    exp_opts.setup_yaml_text = ReadEntireFileUtf8(config.setup_file);
+                    exp_opts.setup_yaml_path = config.setup_file;
+                }
+                if (hydro_data_ready) {
+                    FillWaveSummary(hydro_data.waves, exp_opts);
                 }
                 exporter = std::make_unique<seastack::chrono::SimulationExporter>(exp_opts);
 

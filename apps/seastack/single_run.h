@@ -32,6 +32,9 @@ namespace seastack::app {
 struct SingleRunConfig {
     std::string model_file;
     std::string simulation_file;
+    /// Setup YAML that named these files (empty if none). Its exact text is
+    /// embedded in the results file for provenance.
+    std::string setup_file;
 
     /// Either a resolved hydro file path, or a pre-patched YAMLHydroData
     /// (used by campaign mode to override wave parameters).
@@ -50,6 +53,9 @@ struct SingleRunConfig {
     /// (used for diagnostics output location when diagnostics_output_directory
     /// and output_directory are empty).
     std::string hydro_yaml_path;
+    /// Text of hydro_yaml_path as read when it was parsed (campaigns), embedded
+    /// in the results file. Empty: single_run reads the file itself.
+    std::string hydro_yaml_text;
 
     seastack::chrono::ExportConfig export_config;
     std::string cli_output_level;  ///< Optional CLI-level override for export level

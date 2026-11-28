@@ -746,9 +746,9 @@ static bool test_unsupported_list_items_error() {
 hydrodynamics:
   bodies:
     - name: body1
-      added_mass_scale:
-        - 1.0
-)", "err_unknown_list", {"test_yaml_err_unknown_list.yaml:6:", "unexpected YAML list item", "under 'added_mass_scale'"});
+      mesh_file:
+        - hull.obj
+)", "err_unknown_list", {"test_yaml_err_unknown_list.yaml:6:", "unexpected YAML list item", "under 'mesh_file'"});
 
     // Body item that does not start with "- name".
     ExpectParseError(R"(
@@ -1058,6 +1058,218 @@ static bool test_v111_setting_validation() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Test 11c: Strict keys. Every entry under hydrodynamics: is read or rejected
+// with its file and line; nothing is skipped silently.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// A valid file with one regular wave; `waves` and `tail` are inserted verbatim.
+static std::string StrictYaml(const std::string& waves, const std::string& tail = "") {
+    return "hydrodynamics:\n"
+           "  bodies:\n"
+           "    - name: body1\n"
+           "      h5_file: wec.h5\n"
+           "  waves:\n"
+           "    type: regular\n"
+           "    height: 2.0\n"
+           "    period: 8.0\n" +
+           waves + tail;
+}
+
+static bool test_strict_unknown_keys() {
+    struct Case {
+        const char* name;
+        std::string yaml;
+        std::vector<std::string> expected;
+    };
+    const std::string body = "hydrodynamics:\n  bodies:\n    - name: body1\n      h5_file: wec.h5\n";
+    const std::vector<Case> cases = {
+        // Root and top level
+        {"root_misspelt", "hydrodynamic:\n  bodies:\n", {".yaml:1:", "unknown top-level key 'hydrodynamic'"}},
+        {"root_extra", StrictYaml("", "simulation:\n  end_time: 10\n"), {".yaml:9:", "unknown top-level key 'simulation'"}},
+        {"root_indented_first", "  waves:\n    type: regular\nhydrodynamics:\n", {".yaml:1:", "before 'hydrodynamics:'"}},
+        {"root_text", "hydrodynamics:\nnot a key\n", {".yaml:2:", "unexpected top-level line"}},
+        // Sections
+        {"section_wavez", body + "  wavez:\n    type: regular\n", {".yaml:5:", "'hydrodynamics.wavez'", "Valid keys here: bodies, waves"}},
+        {"section_radiaton", StrictYaml("", "  radiaton:\n    method: state_space\n"), {".yaml:9:", "'hydrodynamics.radiaton'"}},
+        {"section_scalar", body + "  waves: regular\n", {".yaml:5:", "'hydrodynamics.waves' must be a block"}},
+        {"global_misspelt", StrictYaml("", "  radiation_methd: state_space\n"), {".yaml:9:", "'hydrodynamics.radiation_methd'"}},
+        // Wave keys (silently defaulted before)
+        {"waves_directon", StrictYaml("    directon: 30\n"), {".yaml:9:", "'hydrodynamics.waves.directon'"}},
+        {"waves_heigth", body + "  waves:\n    type: regular\n    heigth: 2.0\n", {".yaml:7:", "'hydrodynamics.waves.heigth'"}},
+        {"waves_misplaced", StrictYaml("      depth: 50\n"), {".yaml:9:", "key 'depth' is not expected at an indentation of 6 spaces in hydrodynamics.waves"}},
+        {"waves_spreading_scalar", StrictYaml("    spreading: cos2s\n"), {".yaml:9:", "'hydrodynamics.waves.spreading' must be a block"}},
+        {"waves_spreading_key", StrictYaml("    spreading:\n      typ: cos2s\n"), {".yaml:10:", "'hydrodynamics.waves.spreading.typ'"}},
+        {"waves_discretization_key", StrictYaml("    discretization:\n      n_omgea: 64\n"), {".yaml:10:", "'hydrodynamics.waves.discretization.n_omgea'"}},
+        {"waves_partition_first", StrictYaml("    partitions:\n      - spectrm: jonswap\n"), {".yaml:10:", "'hydrodynamics.waves.partitions[1].spectrm'"}},
+        {"waves_partition_key", StrictYaml("    partitions:\n      - spectrum: jonswap\n        hss: 1.0\n"), {".yaml:11:", "'hydrodynamics.waves.partitions[1].hss'"}},
+        {"waves_partition_spreading", StrictYaml("    partitions:\n      - spectrum: jonswap\n        spreading:\n          ss: 4\n"), {".yaml:12:", "'hydrodynamics.waves.partitions[1].spreading.ss'"}},
+        {"period_block_key", body + "  waves:\n    type: regular\n    height: 2.0\n    period:\n      valuse: [6, 7]\n", {".yaml:9:", "'hydrodynamics.waves.period.valuse'"}},
+        {"period_linspace_key", body + "  waves:\n    type: regular\n    height: 2.0\n    period:\n      linspace: { start: 6, stop: 9, nmu: 4 }\n", {".yaml:9:", "'hydrodynamics.waves.period.linspace.nmu'"}},
+        {"period_range_key", body + "  waves:\n    type: regular\n    height: 2.0\n    period:\n      range: { start: 6, stop: 9, stpe: 1 }\n", {".yaml:9:", "'hydrodynamics.waves.period.range.stpe'"}},
+        // Other sections
+        {"excitation_key", StrictYaml("", "  excitation:\n    truncation_tim: 20\n"), {".yaml:10:", "'hydrodynamics.excitation.truncation_tim'"}},
+        {"radiation_key", StrictYaml("", "  radiation:\n    metod: state_space\n"), {".yaml:10:", "'hydrodynamics.radiation.metod'"}},
+        {"radiation_state_space_scalar", StrictYaml("", "  radiation:\n    state_space: on\n"), {".yaml:10:", "'hydrodynamics.radiation.state_space' must be a block"}},
+        {"smoothing_key", StrictYaml("", "  radiation:\n    smoothing:\n      window_lenght: 51\n"), {".yaml:11:", "'hydrodynamics.radiation.smoothing.window_lenght'"}},
+        {"taper_key", StrictYaml("", "  radiation:\n    taper:\n      start_percnt: 0.8\n"), {".yaml:11:", "'hydrodynamics.radiation.taper.start_percnt'"}},
+        {"diagnostics_key", StrictYaml("", "  radiation:\n    diagnostics:\n      export_cvs: true\n"), {".yaml:11:", "'hydrodynamics.radiation.diagnostics.export_cvs'"}},
+        {"state_space_key", StrictYaml("", "  radiation:\n    state_space:\n      max_ordr: 6\n"), {".yaml:11:", "'hydrodynamics.radiation.state_space.max_ordr'"}},
+        {"moordyn_key", StrictYaml("", "  moordyn:\n    input_fle: lines.txt\n"), {".yaml:10:", "'hydrodynamics.moordyn.input_fle'"}},
+        {"divergence_key", StrictYaml("", "  divergence:\n    max_forc: 1e9\n"), {".yaml:10:", "'hydrodynamics.divergence.max_forc'"}},
+        // Bodies
+        {"body_key", "hydrodynamics:\n  bodies:\n    - name: body1\n      h5_fle: wec.h5\n", {".yaml:4:", "unknown key 'h5_fle' in body 'body1'"}},
+        {"body_misplaced", "hydrodynamics:\n  bodies:\n    - name: body1\n        h5_file: wec.h5\n", {".yaml:4:", "key 'h5_file' is not expected at an indentation of 8 spaces in body 'body1'"}},
+        {"body_hydrostatics_key", "hydrodynamics:\n  bodies:\n    - name: body1\n      hydrostatics:\n        mesh_fle: hull.obj\n", {".yaml:5:", "'hydrostatics.mesh_fle' in body 'body1'"}},
+        {"body_hydrostatics_inline", "hydrodynamics:\n  bodies:\n    - name: body1\n      hydrostatics: { model: nonlinear, mesh: hull.obj }\n", {".yaml:4:", "'hydrostatics.mesh' in body 'body1'"}},
+        {"line_without_colon", body + "  waves:\n    regular\n", {".yaml:6:", "cannot read \"regular\" in hydrodynamics.waves"}},
+        // Block keys given a scalar value, a repeated or scalar root, and a method given twice
+        {"radiation_taper_scalar", StrictYaml("", "  radiation:\n    taper: true\n"), {".yaml:10:", "'hydrodynamics.radiation.taper' must be a block"}},
+        {"radiation_diagnostics_scalar", StrictYaml("", "  radiation:\n    diagnostics: true\n"), {".yaml:10:", "'hydrodynamics.radiation.diagnostics' must be a block"}},
+        {"partition_spreading_scalar", StrictYaml("    partitions:\n      - spectrum: jonswap\n        spreading: cos2s\n"), {".yaml:11:", "'hydrodynamics.waves.partitions[1].spreading' must be a block"}},
+        {"partition_first_spreading_scalar", StrictYaml("    partitions:\n      - spreading: cos2s\n"), {".yaml:10:", "'hydrodynamics.waves.partitions[1].spreading' must be a block"}},
+        {"root_twice", StrictYaml("", "hydrodynamics:\n  bodies:\n"), {".yaml:9:", "'hydrodynamics:' appears twice"}},
+        {"root_scalar", "hydrodynamics: {}\n", {".yaml:1:", "'hydrodynamics' must be a block"}},
+        {"radiation_method_twice", StrictYaml("", "  radiation:\n    method: state_space\n  radiation_method: rirf_convolution\n"),
+         {".yaml:11:", "hydrodynamics.radiation_method repeats the radiation method already set by hydrodynamics.radiation.method on line 10"}},
+    };
+    for (const auto& c : cases) {
+        const std::string message = ExpectParseError(c.yaml, std::string("strict_") + c.name, {});
+        for (const auto& s : c.expected) {
+            Check(message.find(s) != std::string::npos,
+                  std::string(c.name) + ": error message \"" + message + "\" does not contain \"" + s + "\"");
+        }
+    }
+    std::cout << "  PASSED: test_strict_unknown_keys (" << cases.size() << " rejected inputs)\n";
+    return true;
+}
+
+/// Valid syntax that strict reading must keep: comments on headers, a global
+/// key after a section, case-insensitive wave keys, a document marker, and the
+/// wave sub-blocks with every key.
+static bool test_strict_valid_forms() {
+    auto parse = [](const std::string& yaml, const std::string& suffix) {
+        auto path = WriteTempYaml(yaml, suffix);
+        auto data = ReadHydroYAML(path);
+        CleanupFile(path);
+        return data;
+    };
+
+    auto data = parse("---\n"
+                      "hydrodynamics:   # root comment\n"
+                      "  bodies:  # bodies\n"
+                      "    - name: body1\n"
+                      "      h5_file: wec.h5\n"
+                      "  waves:   # regular sea\n"
+                      "    Type: regular\n"
+                      "    H: 2.0\n"
+                      "    period: 8.0   # s\n"
+                      "    direction: 30\n"
+                      "  radiation_method: state_space\n",
+                      "strict_valid_comments");
+    Check(data.waves.type == "regular" && std::abs(data.waves.height - 2.0) < kTol, "commented header keeps waves");
+    Check(std::abs(data.waves.direction - 30.0) < kTol, "direction read");
+    Check(data.radiation_method == "state_space", "global key after a section is read");
+    Check(data.bodies.size() == 1 && data.bodies[0].name == "body1", "body kept before a global key");
+
+    data = parse("hydrodynamics:\n"
+                 "  bodies:\n"
+                 "    - name: body1\n"
+                 "      h5_file: wec.h5\n"
+                 "  waves:\n"
+                 "    type: irregular\n"
+                 "    spectrum: jonswap\n"
+                 "    seed: 7\n"
+                 "    spreading:\n"
+                 "      type: cos2s\n"
+                 "      s: 9\n"
+                 "    discretization:\n"
+                 "      n_omega: 64\n"
+                 "      n_theta: 9\n"
+                 "    partitions:\n"
+                 "      - spectrum: jonswap\n"
+                 "        hs: 1.5\n"
+                 "        tp: 9.0\n"
+                 "        gamma: 2.0\n"
+                 "        direction: 10\n"
+                 "        spreading:\n"
+                 "          type: cos2s\n"
+                 "          s: 12\n"
+                 "      - spectrum: pm\n"
+                 "        hs: 0.5\n"
+                 "        tp: 5.0\n"
+                 "  radiation:\n"
+                 "    method: state_space\n"
+                 "    state_space:\n"
+                 "      max_order: 6\n"
+                 "  moordyn:\n"
+                 "    enabled: false\n"
+                 "  divergence:\n"
+                 "    max_force: 1e9\n",
+                 "strict_valid_blocks");
+    Check(data.waves.partitions.size() == 2, "two partitions");
+    Check(std::abs(data.waves.partitions[0].Hs - 1.5) < kTol && std::abs(data.waves.partitions[1].Tp - 5.0) < kTol,
+          "partition Hs/Tp");
+    Check(std::abs(data.waves.partitions[0].spreading.s - 12.0) < kTol, "partition spreading s");
+    Check(std::abs(data.waves.spreading.s - 9.0) < kTol && data.waves.discretization.n_theta == 9,
+          "spreading and discretization");
+    Check(data.waves.seed == 7 && data.ss_max_order == 6, "seed and state-space order");
+    Check(std::abs(data.divergence.max_force - 1e9) < 1.0, "divergence max_force");
+
+    // A global key may follow any section; the open body, partition, period
+    // block and block list are completed first. nonlinear_hydrostatics after the
+    // bodies still maps each body without its own hydrostatics to nonlinear.
+    data = parse("\xEF\xBB\xBFhydrodynamics:\n"
+                 "  bodies:\n"
+                 "    - name: legacy\n"
+                 "      h5_file: wec.h5\n"
+                 "      mesh_file: hull.obj\n"
+                 "      linear_damping:\n"
+                 "        - 1\n        - 2\n        - 3\n        - 4\n        - 5\n        - 6\n"
+                 "  nonlinear_hydrostatics: true\n"
+                 "  waves:\n"
+                 "    type: regular\n"
+                 "    height: 1.0\n"
+                 "    period:\n"
+                 "      values:\n"
+                 "        - 6.0\n"
+                 "        - 7.0\n"
+                 "  radiation_method: state_space\n",
+                 "strict_valid_globals_after_sections");
+    Check(data.bodies.size() == 1 && data.bodies[0].name == "legacy", "body completed before a global key");
+    Check(std::abs(data.bodies[0].linear_damping[5] - 6.0) < kTol, "block-list damping completed before a global key");
+    Check(data.bodies[0].hydrostatics.model == HydrostaticsModel::kNonlinear, "global nonlinear_hydrostatics after bodies");
+    Check(data.waves.period_values.size() == 2 && std::abs(data.waves.period_values[1] - 7.0) < kTol,
+          "period block completed before a global key");
+    Check(data.radiation_method == "state_space", "global radiation_method after a period block");
+
+    data = parse("hydrodynamics:\n"
+                 "  bodies:\n"
+                 "    - name: body1\n"
+                 "      h5_file: wec.h5\n"
+                 "  waves:\n"
+                 "    type: irregular\n"
+                 "    partitions:\n"
+                 "      - spreading:\n"
+                 "          type: cos2s\n"
+                 "          s: 9\n"
+                 "        spectrum: jonswap\n"
+                 "        hs: 1.0\n"
+                 "        tp: 8.0\n"
+                 "      - spectrum: pm\n"
+                 "        hs: 0.5\n"
+                 "        tp: 5.0\n"
+                 "  radiation_method: rirf_convolution\n",
+                 "strict_valid_partition_first_spreading");
+    Check(data.waves.partitions.size() == 2, "both partitions kept before a global key");
+    Check(std::abs(data.waves.partitions[0].spreading.s - 9.0) < kTol && std::abs(data.waves.partitions[0].Tp - 8.0) < kTol,
+          "partition starting with '- spreading:'");
+    Check(data.radiation_method == "rirf_convolution", "global key after an open partition");
+
+    std::cout << "  PASSED: test_strict_valid_forms\n";
+    return true;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Test 12: Every shipped hydro YAML still parses
 // ─────────────────────────────────────────────────────────────────────────────
 static bool test_parse_all_shipped_yamls() {
@@ -1126,6 +1338,8 @@ int main() {
     run(test_wetted_surface_keys,   "test_wetted_surface_keys");
     run(test_wetted_surface_waves,  "test_wetted_surface_waves");
     run(test_v111_setting_validation, "test_v111_setting_validation");
+    run(test_strict_unknown_keys,   "test_strict_unknown_keys");
+    run(test_strict_valid_forms,    "test_strict_valid_forms");
     run(test_parse_all_shipped_yamls, "test_parse_all_shipped_yamls");
 
     std::cout << "\nResults: " << passed << " passed, " << failed << " failed.\n";

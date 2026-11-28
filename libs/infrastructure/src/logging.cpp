@@ -303,7 +303,7 @@ private:
 void CLILogger::ShowBannerCompact() {
     Log(LogLevel::Success, "", LogColor::White);
     {
-        const std::string core = std::string("── SEA-Stack v") + SEASTACK_VERSION + " ";
+        const std::string core = std::string("── SEA-Stack v") + SEASTACK_VERSION_FULL + " ";
         std::string header = core;
         const std::string dash = "─";
         while (GetVisibleWidth(header) < kHeaderWidth - 1) {

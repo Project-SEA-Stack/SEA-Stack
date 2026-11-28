@@ -108,6 +108,11 @@ else()
     message(STATUS "Skipping test_directional_waves (requires SEASTACK_ENABLE_HYDRO_IO)")
 endif()
 
+# SHA-256 used for results-file provenance digests (Chrono-free, HDF5-free)
+build_unit_test(test_sha256)
+target_link_libraries(test_sha256 PRIVATE SEAStack::Infra)
+set_tests_properties(test_sha256 PROPERTIES LABELS "unit;chrono-free")
+
 # YAML parser tests (Chrono-free, HDF5-free)
 build_unit_test(test_yaml_parser)
 target_link_libraries(test_yaml_parser PRIVATE SEAStack::Hydro)
@@ -531,6 +536,12 @@ if(TARGET seastack_hydro_io AND TARGET seastack_chrono_adapter)
         "SEASTACK_TEST_SPHERE_H5_FILE=\"${CMAKE_SOURCE_DIR}/data/demos/run_seastack/iea_sphere/assets/hydroData/sphere.h5\""
         "SEASTACK_TEST_RM3_H5_FILE=\"${CMAKE_SOURCE_DIR}/data/demos/run_seastack/rm3/assets/hydroData/rm3.h5\"")
     set_tests_properties(test_radiation_constant_coefficients PROPERTIES LABELS "unit;chrono")
+
+    # v1.1.0-style positional initialiser of HydroSystemConfig (source compatibility).
+    build_unit_test(test_hydro_system_config_compat)
+    target_link_libraries(test_hydro_system_config_compat PRIVATE SEAStack::ChronoAdapter)
+    target_compile_definitions(test_hydro_system_config_compat PRIVATE SEASTACK_COMPAT_CHECK_V111_MEMBERS)
+    set_tests_properties(test_hydro_system_config_compat PROPERTIES LABELS "unit;chrono")
 
     # Radiated-wave overlay inputs: B(w) from the RIRF, Haskind power, heading-frame velocities.
     build_unit_test(test_radiation_viz_inputs)

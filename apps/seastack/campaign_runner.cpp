@@ -591,7 +591,7 @@ void WriteSummaryHDF5(const std::string& path,
         [](const auto& c) { return c.status == CellStatus::kOk; });
     g_meta.WriteAttribute("complete", std::string(completed == cells.size() ? "true" : "false"));
     g_meta.WriteAttribute("version", std::string("1"));
-    g_meta.WriteAttribute("seastack_version", std::string(SEASTACK_VERSION));
+    g_meta.WriteAttribute("seastack_version", std::string(SEASTACK_VERSION_FULL));
     g_meta.WriteAttribute("campaign_file", campaign_yaml_path);
     g_meta.WriteAttribute("model_file", cfg.model_file);
     g_meta.WriteAttribute("simulation_file", cfg.simulation_file);
@@ -795,9 +795,15 @@ int RunCampaign(const std::string& campaign_yaml_path,
 
     // 3. Load hydro template (needed for default heading/seed)
     YAMLHydroData hydro_template;
+    std::string hydro_template_text;
     if (!cfg.hydro_file.empty()) {
         try {
             hydro_template = ReadHydroYAML(cfg.hydro_file);
+            // Embedded in each cell's results: the text that was parsed here.
+            std::ifstream template_file(cfg.hydro_file, std::ios::in | std::ios::binary);
+            std::ostringstream template_text;
+            template_text << template_file.rdbuf();
+            hydro_template_text = template_text.str();
         } catch (const std::exception& e) {
             seastack::infra::cli::LogError("[campaign] Could not load " + cfg.hydro_file + ": " + e.what());
             return 1;
@@ -887,6 +893,7 @@ int RunCampaign(const std::string& campaign_yaml_path,
         run.model_file = cfg.model_file;
         run.simulation_file = cfg.simulation_file;
         run.hydro_yaml_path = cfg.hydro_file;
+        run.hydro_yaml_text = hydro_template_text;
         run.hydro_source = cfg.hydro_file;
         run.debug_mode = debug_mode;
         run.profile_mode = profile_mode;

@@ -14,6 +14,7 @@
 #define SEASTACK_ADAPTERS_CHRONO_SIMULATION_EXPORT_H
 
 #include <functional>
+#include <limits>
 #include <memory>
 #include <vector>
 #include <string>
@@ -95,18 +96,32 @@ class SimulationExporter {
       double run_paused_wall_time_s = -1.0;  // time loop paused/idle (GUI only)
       std::string run_mode;                  // "interactive" | "headless"
 
-      // Scenario info (filled from already-parsed config)
+      // Scenario summary written to /inputs/simulation/waves (from the parsed
+      // config). A value is written only when it is known and applies. Otherwise
+      // "<name>_status" is written instead: "unknown", or the status given below.
       std::string scenario_type;          // still | regular | irregular | no_wave
-      double scenario_H = 0.0;            // meters (regular)
-      double scenario_T = 0.0;            // seconds (regular)
-      double scenario_Hs = 0.0;           // meters (irregular)
-      double scenario_Tp = 0.0;           // seconds (irregular)
-      int scenario_seed = -1;             // irregular; -1 if unset
+      double scenario_H = std::numeric_limits<double>::quiet_NaN();   // m (regular); NaN = not known
+      double scenario_T = std::numeric_limits<double>::quiet_NaN();   // s (regular); NaN = not known
+      double scenario_Hs = std::numeric_limits<double>::quiet_NaN();  // m (irregular); NaN = not known
+      double scenario_Tp = std::numeric_limits<double>::quiet_NaN();  // s (irregular); NaN = not known
+      int scenario_seed = -1;             // irregular: seed of the random phases; -1 = not known
       H5Verbosity verbosity = H5Verbosity::Quiet;
 
       ExportConfig export_config;           // output level, decimation, compression
       /// If false, `Finalize()` does not log the HDF5 output path (e.g. temp metrics-only dir).
       bool log_final_output_path = true;
+
+      // Added in v1.1.1; kept last so that positional initialisers of the
+      // members above keep their meaning.
+      /** How hydro_yaml relates to the run, written as hydro_yaml.role. Empty:
+          the settings were read from this text unchanged. A campaign cell sets
+          "template" with the overridden settings named. */
+      std::string hydro_yaml_role;
+      /// Status for H/T or Hs/Tp when not given, e.g. "not_applicable: sea defined by partitions".
+      std::string scenario_height_period_status;
+      std::string scenario_seed_source;   // "input" or "default" when scenario_seed >= 0
+      /// Status for the seed when not given, e.g. "not_applicable: imported elevation record".
+      std::string scenario_seed_status;
     };
 
     /**
