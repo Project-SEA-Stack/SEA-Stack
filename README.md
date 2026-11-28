@@ -1,7 +1,7 @@
 # SEA-Stack
 
 ![License](https://img.shields.io/badge/license-MIT-blue)
-![Version](https://img.shields.io/badge/version-1.1.0-blue)
+![Version](https://img.shields.io/badge/version-1.1.1-blue)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
 
 Open-source simulation software for offshore and marine energy systems—built for innovating, fast design exploration and engineering workflows.
@@ -111,7 +111,7 @@ Detailed walkthroughs (toolchains, optional modules, packaging, troubleshooting,
 
 ## Project status
 
-SEA-Stack is under active development. The current release (v1.1.0) provides a robust modular core, validated offshore simulation workflows, and a suite of representative demos and test cases. Packages are available for Windows, macOS, and Linux. Multi-fidelity capabilities and integration with higher-fidelity methods are planned as the platform evolves.
+SEA-Stack is under active development. The current release (v1.1.1) provides a robust modular core, validated offshore simulation workflows, and a suite of representative demos and test cases. Packages are available for Windows, macOS, and Linux. Multi-fidelity capabilities and integration with higher-fidelity methods are planned as the platform evolves.
 
 ## License
 

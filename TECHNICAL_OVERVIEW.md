@@ -1,10 +1,12 @@
 # SEA-Stack: Overview
 
-**Version:** v1.1.0
+**Version:** v1.1.1
 **Date:** November 2026
 
-The lists below describe the v1.1.0 release. Changes since v1.0.0 are listed
-in [docs/build/RELEASE_NOTES_v1.1.md](docs/build/RELEASE_NOTES_v1.1.md).
+The lists below describe the v1.1.1 release, a correctness release with the
+features of v1.1.0. Changes since v1.0.0 are listed in
+[docs/build/RELEASE_NOTES_v1.1.md](docs/build/RELEASE_NOTES_v1.1.md) and
+[docs/build/RELEASE_NOTES_v1.1.1.md](docs/build/RELEASE_NOTES_v1.1.1.md).
 
 ---
 
@@ -14,11 +16,11 @@ SEA-Stack is a modular C++17 simulation platform for offshore energy systems. It
 
 Its core architectural feature is the separation of domain physics from the solver engine. The hydrodynamics, PTO, and control libraries are Chrono-free, exposing Eigen-based interfaces that can run standalone or couple to other solvers via a thin adapter layer.
 
-This architecture is designed to enable multi-fidelity modelling: the same system models and domain logic can be reused across different simulation backends (e.g. potential flow, CFD, SPH). While v1.1.0 uses potential-flow hydrodynamics (linear, with optional nonlinear hydrostatics and Froude-Krylov forces), the structure supports higher-fidelity methods without rewriting the system model.
+This architecture is designed to enable multi-fidelity modelling: the same system models and domain logic can be reused across different simulation backends (e.g. potential flow, CFD, SPH). While v1.1.1 uses potential-flow hydrodynamics (linear, with optional nonlinear hydrostatics and Froude-Krylov forces), the structure supports higher-fidelity methods without rewriting the system model.
 
 The aim is to support both rapid design iteration and progressive confidence-building. Early-stage concepts need fast, flexible simulation to explore alternatives, while later stages need a path to higher-fidelity methods before costly prototype deployment and sea trials. The same solver-independent interfaces also provide a basis for future hardware-in-the-loop workflows.
 
-SEA-Stack v1.1.0 includes:
+SEA-Stack v1.1.1 includes:
 
 - Linear potential-flow hydrodynamics with optional nonlinear hydrostatics
   and nonlinear Froude-Krylov forces (new in v1.1)
@@ -53,7 +55,7 @@ The project is developed openly and is intended to be accessible to engineers an
 
 ---
 
-## 3. Scope of SEA-Stack v1.1.0
+## 3. Scope of SEA-Stack v1.1.1
 
 ### Supported now
 
@@ -409,9 +411,9 @@ Nonlinear hydrodynamics (Froude–Krylov, viscous drag); multi-DOF PTO and riche
 
 ## 8. Conclusion
 
-SEA-Stack v1.1.0 separates domain physics from the dynamics engine: hydro as a reusable library, PTO/control as light modules, Chrono as the current backend with a thin adapter. That layout supports standalone use, alternative solvers in principle, and future fidelity options.
+SEA-Stack v1.1.1 separates domain physics from the dynamics engine: hydro as a reusable library, PTO/control as light modules, Chrono as the current backend with a thin adapter. That layout supports standalone use, alternative solvers in principle, and future fidelity options.
 
-v1.1.0 is buildable, tested, and packaged on Windows, macOS, and Linux, with architecture reviewed against this design. Next focus: documentation, broader testing, community use, and the future directions above.
+v1.1.1 is buildable, tested, and packaged on Windows, macOS, and Linux, with architecture reviewed against this design. Next focus: documentation, broader testing, community use, and the future directions above.
 
 ---
 
