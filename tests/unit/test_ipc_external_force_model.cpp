@@ -106,6 +106,37 @@ int main(int argc, char** argv) {
         TEST_ASSERT(wire::VersionReplyError(R"({"protocol":1,"protocol":1})").find("Duplicate") == 0,
                     "duplicate protocol field");
     }
+
+    // Only top-level reply members count. A nested "status" or "out" (for
+    // example in diagnostics) must not turn an error reply into a force.
+    {
+        namespace wire = seastack::external::protocol;
+        std::string status;
+        std::string message;
+        std::vector<double> out;
+        const std::string nested_ok =
+            R"({"diag":{"status":"ok","out":[5]},"status":"error","message":"solver failed"})";
+        TEST_ASSERT(wire::ParseStatusReply(nested_ok, status, message) && status == "error" &&
+                        message == "solver failed",
+                    "top-level error status wins over a nested ok");
+        TEST_ASSERT(!wire::ParseEvaluateReply(nested_ok, out), "nested out is not an output");
+        TEST_ASSERT(!wire::ParseStatusReply(R"({"diag":{"status":"ok"}})", status, message),
+                    "nested status only: malformed");
+        TEST_ASSERT(!wire::ParseEvaluateReply(R"({"status":"ok","diag":{"out":[5]}})", out),
+                    "nested out only: missing out");
+        TEST_ASSERT(!wire::ParseEvaluateReply(R"({"status":"ok","note":"\"out\":[5]"})", out),
+                    "out inside a string is not an output");
+        TEST_ASSERT(!wire::ParseStatusReply(R"({"status":"ok","status":"error"})", status, message),
+                    "repeated status: malformed");
+        TEST_ASSERT(!wire::ParseEvaluateReply(R"({"status":"ok","out":[1],"out":[2]})", out),
+                    "repeated out: malformed");
+        TEST_ASSERT(!wire::ParseEvaluateReply(R"({"status":"ok","out":[1])", out), "unterminated reply");
+        TEST_ASSERT(!wire::ParseStatusReply(R"(["status","ok"])", status, message), "array reply");
+        TEST_ASSERT(wire::ParseEvaluateReply(R"({ "status" : "ok" , "diag" : {"a":[1,{"b":"}"}]} , "out" : [2.5] })",
+                                             out) &&
+                        out == std::vector<double>{2.5},
+                    "top-level out after nested diagnostics");
+    }
     {
         seastack::external::ExternalInit init;
         init.kind = "controller";

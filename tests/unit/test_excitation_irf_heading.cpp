@@ -109,8 +109,20 @@ void TestKernelSelection() {
     one << 0.0;
     Check(SameBits(SelectKernelForHeading({kernels[0]}, one, 0.3, fallback), fallback),
           "single heading returns the fallback kernel");
-    Check(SameBits(SelectKernelForHeading({kernels[0]}, h, 0.3, fallback), fallback),
-          "kernel count != heading count returns the fallback kernel");
+    Check(SameBits(SelectKernelForHeading({}, one, 0.3, fallback), fallback),
+          "single heading without per-heading kernels returns the fallback kernel");
+    auto throws = [&](const std::vector<Eigen::MatrixXd>& k, const Eigen::VectorXd& dirs) {
+        try {
+            SelectKernelForHeading(k, dirs, 0.3, fallback);
+        } catch (const std::runtime_error& e) {
+            return std::string(e.what()).find("IRF heading") != std::string::npos;
+        }
+        return false;
+    };
+    Check(throws({kernels[0]}, h), "1 IRF heading for 2 wave_dir entries is rejected");
+    Check(throws({}, h), "no per-heading IRF for 2 wave_dir entries is rejected");
+    Check(throws(kernels, one), "2 IRF headings for 1 wave_dir entry is rejected");
+    Check(throws(kernels, Eigen::VectorXd()), "2 IRF headings without wave_dir is rejected");
 }
 
 void TestNegativeHeadings() {

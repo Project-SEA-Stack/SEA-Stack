@@ -1131,6 +1131,21 @@ static bool test_strict_unknown_keys() {
         {"root_scalar", "hydrodynamics: {}\n", {".yaml:1:", "'hydrodynamics' must be a block"}},
         {"radiation_method_twice", StrictYaml("", "  radiation:\n    method: state_space\n  radiation_method: rirf_convolution\n"),
          {".yaml:11:", "hydrodynamics.radiation_method repeats the radiation method already set by hydrodynamics.radiation.method on line 10"}},
+        // Values: the whole token must be a number, integer or boolean (read
+        // before as a leading part or as the default)
+        {"value_decimal_comma", body + "  waves:\n    type: regular\n    height: 2,5\n", {".yaml:7:", "\"height: 2,5\"", "the value \"2,5\" is not a number"}},
+        {"value_unit_suffix", StrictYaml("    direction: 30 deg\n"), {".yaml:9:", "\"30 deg\" is not a number"}},
+        {"value_text", StrictYaml("", "  divergence:\n    max_position: large\n"), {".yaml:10:", "\"large\" is not a number"}},
+        {"value_partition_first", StrictYaml("    partitions:\n      - hs: 1.5m\n"), {".yaml:10:", "\"1.5m\" is not a number"}},
+        {"value_partition_key", StrictYaml("    partitions:\n      - spectrum: jonswap\n        tp: 9..0\n"), {".yaml:11:", "\"9..0\" is not a number"}},
+        {"value_linspace", body + "  waves:\n    type: regular\n    height: 2.0\n    period:\n      linspace: { start: 6, stop: 9, num: 4.5 }\n", {".yaml:9:", "\"4.5\" is not an integer"}},
+        {"value_seed_fraction", StrictYaml("    seed: 4.2\n"), {".yaml:9:", "\"4.2\" is not an integer"}},
+        {"value_seed_text", StrictYaml("    seed: random\n"), {".yaml:9:", "\"random\" is not an integer"}},
+        {"value_n_omega", StrictYaml("    discretization:\n      n_omega: 512x\n"), {".yaml:10:", "\"512x\" is not an integer"}},
+        {"value_int_range", StrictYaml("    seed: 99999999999\n"), {".yaml:9:", "is not an integer"}},
+        {"value_bool", StrictYaml("", "  divergence:\n    enabled: ture\n"), {".yaml:10:", "\"ture\" is not true or false"}},
+        {"value_moordyn_bool", StrictYaml("", "  moordyn:\n    enabled: on\n"), {".yaml:10:", "\"on\" is not true or false"}},
+        {"value_nl_bool", StrictYaml("", "  nonlinear_hydrostatics: tru\n"), {".yaml:9:", "\"tru\" is not true or false"}},
     };
     for (const auto& c : cases) {
         const std::string message = ExpectParseError(c.yaml, std::string("strict_") + c.name, {});
@@ -1264,6 +1279,36 @@ static bool test_strict_valid_forms() {
     Check(std::abs(data.waves.partitions[0].spreading.s - 9.0) < kTol && std::abs(data.waves.partitions[0].Tp - 8.0) < kTol,
           "partition starting with '- spreading:'");
     Check(data.radiation_method == "rirf_convolution", "global key after an open partition");
+
+    // Complete value tokens in every accepted form; an empty value keeps the default.
+    data = parse("hydrodynamics:\n"
+                 "  bodies:\n"
+                 "    - name: body1\n"
+                 "      h5_file: wec.h5\n"
+                 "  nonlinear_hydrostatics: YES\n"
+                 "  waves:\n"
+                 "    type: irregular\n"
+                 "    height: \"2.5\"   # quoted\n"
+                 "    period: +8.\n"
+                 "    direction: -.5e1\n"
+                 "    gamma:\n"
+                 "    seed: -3\n"
+                 "    discretization:\n"
+                 "      n_omega:  64  \n"
+                 "  moordyn:\n"
+                 "    enabled: 0\n"
+                 "  divergence:\n"
+                 "    enabled: False\n"
+                 "    max_force: 1E10\n",
+                 "strict_valid_values");
+    Check(std::abs(data.waves.height - 2.5) < kTol && std::abs(data.waves.period - 8.0) < kTol,
+          "quoted value and trailing decimal point");
+    Check(std::abs(data.waves.direction + 5.0) < kTol, "signed exponent form");
+    Check(std::abs(data.waves.gamma - 3.3) < kTol, "empty value keeps the default");
+    Check(data.waves.seed == -3 && data.waves.discretization.n_omega == 64, "integers with spaces and a sign");
+    Check(data.nonlinear_hydrostatics && !data.moordyn_enabled && !data.divergence.enabled,
+          "booleans YES, 0 and False");
+    Check(std::abs(data.divergence.max_force - 1e10) < 1.0, "exponent with capital E");
 
     std::cout << "  PASSED: test_strict_valid_forms\n";
     return true;

@@ -154,6 +154,12 @@ These inputs produce errors that name the parameter, body or dataset.
   is now read. A global key such as `nonlinear_hydrostatics` after a section
   was ignored; it now applies. No shipped or example hydro file uses either
   form. A UTF-8 byte-order mark at the start of the file is accepted.
+- Hydro YAML: a value that is not one complete number, integer or boolean.
+  v1.1.0 read the leading number and ignored the rest, so `height: 2,5` ran
+  with 2 m, `seed: 4.2` with seed 4 and `n_omega: 512x` with 512, and it used
+  the default for other text (`max_position: large`, `enabled: ture`). The
+  error gives the file, the line and the value. An empty value still keeps the
+  default. No shipped, test or example hydro file is affected.
 - Hydro YAML: a body entry without a name, or an empty `h5_file`.
 - Hydro YAML: `include_radiation: false` or `include_excitation: false` on a
   body. v1.1.0 accepted both and ignored them; radiation and excitation were
@@ -162,6 +168,19 @@ These inputs produce errors that name the parameter, body or dataset.
   accepted. The parser also recognises `yes`/`no` and `1`/`0` as booleans.
 - Hydro YAML: a `waves.ramp_type` other than `linear` or `cosine` (v1.1.0
   ignored it).
+- Excitation IRF convolution: fewer than two lags left after truncation, or
+  a number of IRF headings in `excitation/impulse_response_fun/f` that differs
+  from the number of `wave_dir` entries. With one lag, v1.1.0 applied no wave
+  excitation (a single sample has zero trapezoid weight); with mismatched
+  headings it used the first heading's kernel for every wave direction, and
+  warned only when `wave_dir` had several entries. No shipped BEM file is
+  affected.
+- Campaigns: `hs` and `tp` axes on a template whose sea they cannot change:
+  still water, spectral partitions or an imported elevation record
+  (`eta_file`), or a case without a hydro file. v1.1.0 ran every cell with the
+  same forcing under different Hs and Tp labels. The campaign now stops before
+  the first cell and names the template's sea definition. No shipped campaign
+  is affected.
 - Radiation: a negative or non-numeric `truncation_time`; a `truncation_time`
   shorter than the first RIRF time step, which would keep a single sample;
   and positive `truncation_time` with `method: state_space`. State-space radiation
@@ -230,6 +249,12 @@ These inputs produce errors that name the parameter, body or dataset.
   row has a distinct grid match below the steepness limit. Its weighted
   energy covers the supplied probability mass of 0.885; no contribution
   is estimated for the remaining 0.115.
+- The host reads `status`, `out`, `message` and `log` only as members of the
+  top-level reply object. v1.1.0 took the first field of that name anywhere in
+  the reply, so an error reply carrying `"status": "ok"` and `out` in nested
+  diagnostics was accepted as a force. A repeated member, or a reply that is
+  not one complete object, is now an error. Replies in the documented format,
+  including those of the shipped Python helper, are read as before.
 - External modules may omit `protocol` from a v1 initialization reply.
   When present, it must be the integer `1`. A duplicate or malformed field,
   or an unsupported version, stops initialization.
@@ -248,29 +273,16 @@ These inputs produce errors that name the parameter, body or dataset.
   energy-balance check of the hydraulic PTO. Further tests cover the ramp
   shapes and how they are applied by each excitation method, truncated RIRF
   quadrature, cos-2s normalisation and variance for narrow spreading,
-  state-space fit reporting, and the validation of the hydrodynamic settings
-  above.
+  state-space fit reporting, the validation of the hydrodynamic settings
+  above, external reply parsing, and the provenance recorded in results
+  files.
 
 ## Known issues and limitations
 
-- **Campaign wave inputs.** A power-matrix axis changes the top-level wave
-  settings. It does not rescale explicit spectral partitions or an imported
-  elevation record, or turn still water into waves. With such a template,
-  different Hs and Tp labels can describe the same forcing even when the
-  workers succeed and all scatter rows match. Do not use those summaries
-  to infer performance across sea states. The finer 5SA example uses the
-  single-spectrum spreading template; the separate bimodal example defines
-  its own partitions.
-- **External evaluation replies.** The host's checks of `status` and `out`
-  do not distinguish top-level members from fields of the same name in
-  nested diagnostics. A malformed reply can be accepted as a force. Use
-  the documented top-level reply format.
-- **Excitation IRF input grids.** One retained time sample has zero
-  trapezoidal weight and can silently suppress wave excitation. The heading
-  fallback can use the first kernel when the number of IRF headings differs
-  from the heading grid. Verify that at least two lags remain after truncation
-  and that the excitation IRF heading dimension matches the BEM headings.
-
+- **External reply diagnostics.** The host does not check the syntax
+  inside nested reply values beyond matched brackets and strings, and it
+  reports only the top-level `message` of an error reply. Nested diagnostic
+  fields are not shown.
 - **Native hydraulic PTO accumulator clamping.** Each accumulator's oil
   volume is clamped to its physical range, but the opposite side still
   receives the full flow. When the LP accumulator empties, oil and stored
@@ -278,8 +290,12 @@ These inputs produce errors that name the parameter, body or dataset.
   empty, at precharge pressure, so this is largest during start-up. On the
   RM3 comparison the created energy is 9.4% of the mechanical input over the
   first 60 s, and 1.5% of the mechanical input (3% of the electrical output)
-  after 45 s. It does not decrease with smaller time steps or more
-  sub-steps. Discard the accumulator charge-up period when assessing power.
+  after 45 s. It does not decrease towards zero with smaller time steps or
+  more sub-steps. Discarding the start-up does not remove the defect: energy is
+  created whenever an accumulator saturates, at any time in the run. Energy,
+  power and efficiency results from this PTO may be unreliable whenever an
+  accumulator reaches either volume limit. The formulation is under
+  investigation.
 - **Native hydraulic PTO reverse pressure.** When the HP pressure falls below
   the LP pressure, the motor uses the same equations rather than acting as a
   pump, and the PTO force acts along the motion. On the RM3 comparison this
@@ -309,6 +325,16 @@ These inputs produce errors that name the parameter, body or dataset.
   threshold. v1.1.0 omitted the same terms without reporting them. On the IEA
   sphere demos, only the yaw-yaw kernel is below the 0.99 threshold
   (R² = 0.912).
+- **`5sa/irregular_waves` demo stops at 568 s.** The unmoored five-segment
+  raft starts without a wave ramp, and it keeps the surge velocity it gains in
+  the first 20 s (about 0.07 m/s): the linear model has no surge restoring, no
+  mean drift force and almost no damping at zero frequency. The divergence
+  guard measures each body's distance from the origin; the tail segment starts
+  162 m from it and reaches the 200 m limit at 568 s of 600 s. The run exits
+  with an error and its results up to that time are written. The drift is a
+  start-up artefact, not a physical drift: with a 60 s wave ramp
+  (`waves.ramp_duration: 60`) the raft moves 0.3 m in the first 200 s instead
+  of 13 m. v1.1.0 behaves identically.
 - **Model and simulation YAML keys.** These files are read by Chrono's YAML
   parser, which ignores keys it does not know. A misspelt optional key keeps
   its default without a message: for example a TSDA with
@@ -317,7 +343,13 @@ These inputs produce errors that name the parameter, body or dataset.
 - **Windows: Vulkan loader required.** `run_seastack.exe` needs `vulkan-1.dll`
   to start, also with `--nogui`. GPU drivers normally install it; on a
   machine without one, install the Vulkan Runtime (see the package's
-  `QUICKSTART_RELEASE.txt`). Without it the program cannot start.
+  `QUICKSTART_RELEASE.txt`). Without it the program cannot start. A
+  `run_seastack` that does not need graphics libraries is not available in
+  v1.1.1.
+- **MATLAB external modules.** The MATLAB helper
+  (`libs/external/matlab/seastack_external.m`) was not run with MATLAB for
+  this release. The v1.1.1 protocol checks were tested with the Python
+  helper and with host-side protocol tests, which do not exercise MATLAB.
 - **Chrono builds require HydroIO.** A build with `SEASTACK_ENABLE_CHRONO=ON`
   and `SEASTACK_ENABLE_HYDRO_IO=OFF` does not compile, as in v1.1.0. Builds
   without Chrono can omit HydroIO.

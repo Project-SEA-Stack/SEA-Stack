@@ -21,23 +21,54 @@ size_t SkipWs(const std::string& s, size_t i) {
     return i;
 }
 
-bool FindKey(const std::string& json, const char* key, size_t& value_pos) {
-    // Naive scan for "key" : value — adequate for our flat protocol messages.
-    const std::string pattern = std::string("\"") + key + "\"";
-    size_t pos = 0;
-    while (true) {
-        pos = json.find(pattern, pos);
-        if (pos == std::string::npos) {
-            return false;
+/// Advance from the start of a member value to the ',' or '}' that ends it,
+/// skipping strings and nested arrays and objects. False if the value is
+/// empty, unbalanced or unterminated.
+bool SkipMemberValue(const std::string& json, size_t start, size_t& end_pos) {
+    std::string closers;
+    size_t pos = start;
+    for (; pos < json.size(); ++pos) {
+        const char ch = json[pos];
+        if (closers.empty() && (ch == ',' || ch == '}')) break;
+        if (ch == '"') {
+            std::string ignored;
+            if (!DecodeJsonString(json, pos, ignored, pos)) return false;
+            --pos;
+        } else if (ch == '{' || ch == '[') {
+            closers.push_back(ch == '{' ? '}' : ']');
+        } else if (ch == '}' || ch == ']') {
+            if (closers.empty() || closers.back() != ch) return false;
+            closers.pop_back();
         }
-        size_t i = pos + pattern.size();
-        i = SkipWs(json, i);
-        if (i < json.size() && json[i] == ':') {
-            value_pos = SkipWs(json, i + 1);
-            return true;
-        }
-        pos += 1;
     }
+    end_pos = pos;
+    return pos > start && pos < json.size();
+}
+
+/// Find a member of the top-level reply object and return the position of its
+/// value. Members of nested objects and text inside strings are not matched,
+/// so diagnostics cannot supply "status" or "out". A repeated member, or a
+/// reply that is not a complete object, gives false.
+bool FindKey(const std::string& json, const char* key, size_t& value_pos) {
+    size_t pos = SkipWs(json, 0);
+    if (pos >= json.size() || json[pos++] != '{') return false;
+    bool found = false;
+    while ((pos = SkipWs(json, pos)) < json.size() && json[pos] != '}') {
+        std::string name;
+        if (!DecodeJsonString(json, pos, name, pos)) return false;
+        pos = SkipWs(json, pos);
+        if (pos >= json.size() || json[pos++] != ':') return false;
+        const size_t start = SkipWs(json, pos);
+        if (!SkipMemberValue(json, start, pos)) return false;
+        if (name == key) {
+            if (found) return false;
+            found = true;
+            value_pos = start;
+        }
+        if (json[pos] == '}') break;
+        ++pos;  // ','
+    }
+    return found && pos < json.size();
 }
 
 /// Append a Unicode code point to `out` as UTF-8.

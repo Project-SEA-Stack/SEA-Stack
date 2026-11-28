@@ -30,6 +30,7 @@
 #include <yaml-cpp/yaml.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -70,6 +71,27 @@ using seastack::hydro::ReadHydroYAML;
 // Campaign config types (internal)
 // ============================================================================
 namespace {
+
+/// Why the campaign's hs and tp axes cannot change the template's sea, or an
+/// empty string when they can. A cell sets waves.height and waves.period; they
+/// define a regular sea or a single irregular spectrum, but have no effect on
+/// still water, spectral partitions or an imported elevation record (which takes
+/// precedence for any wave type).
+std::string FixedSeaReason(const std::string& hydro_file, const seastack::hydro::WaveSettings& ws) {
+    if (hydro_file.empty()) return "the case has no hydrodynamics file, so it has no sea";
+    std::string type = ws.type;
+    std::transform(type.begin(), type.end(), type.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    // Same order as CreateWaveFromSettings: a still-water type ignores eta_file.
+    if (type == "still" || type == "no_wave" || type == "still_ci") {
+        return "the template is still water (waves.type: " + ws.type + ")";
+    }
+    if (!ws.eta_file.empty()) return "the template's sea is the imported elevation record " + ws.eta_file;
+    if (type == "irregular" && !ws.partitions.empty()) {
+        return "the template defines its sea by " + std::to_string(ws.partitions.size()) + " spectral partitions";
+    }
+    return {};
+}
 
 // Cell directories and summaries have stable user-facing paths. Only one
 // campaign may write them at a time; process exit releases the OS lock.
@@ -808,6 +830,16 @@ int RunCampaign(const std::string& campaign_yaml_path,
             seastack::infra::cli::LogError("[campaign] Could not load " + cfg.hydro_file + ": " + e.what());
             return 1;
         }
+    }
+
+    // Every cell would otherwise simulate the same forcing under different
+    // Hs and Tp labels, and the summary would describe sea states never run.
+    if (const std::string reason = FixedSeaReason(cfg.hydro_file, hydro_template.waves); !reason.empty()) {
+        seastack::infra::cli::LogError(
+            "[campaign] The hs and tp axes cannot change the sea: " + reason +
+            ". Use a template with waves.type: regular, or irregular with waves.height and "
+            "waves.period and no partitions or eta_file.");
+        return 1;
     }
 
     // Fill in default heading/seed from template if not specified in axes

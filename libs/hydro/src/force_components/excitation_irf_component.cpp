@@ -27,12 +27,17 @@ Eigen::MatrixXd SelectKernelForHeading(const std::vector<Eigen::MatrixXd>& kerne
                                        double direction_rad,
                                        const Eigen::MatrixXd& fallback) {
     const Eigen::Index n_dir = bem_headings.size();
-    if (n_dir <= 1 || static_cast<Eigen::Index>(kernels_by_heading.size()) != n_dir) {
-        if (n_dir > 1) {
-            LOG_WARNING("Excitation IRF: H5 file has " << kernels_by_heading.size()
-                        << " IRF headings but " << n_dir
-                        << " wave_dir entries; using the first heading's IRF.");
-        }
+    const auto n_kernels = static_cast<Eigen::Index>(kernels_by_heading.size());
+    if ((n_dir > 1 || n_kernels > 1) && n_kernels != n_dir) {
+        // The kernel for the sea's heading cannot be identified; using the
+        // first one would apply the wrong excitation without a message.
+        throw std::runtime_error("Excitation IRF: the H5 file has " + std::to_string(n_kernels) +
+                                 " IRF heading(s) but " + std::to_string(n_dir) +
+                                 " wave_dir entries. excitation/impulse_response_fun/f must be "
+                                 "6 x headings x time with one heading per wave_dir entry; "
+                                 "re-export the BEM file");
+    }
+    if (n_dir <= 1) {
         return fallback;
     }
 
@@ -148,6 +153,15 @@ ExcitationIrfComponent::ExcitationIrfComponent(
                 tvec = tvec.head(keep).eval();
                 kmat = kmat.leftCols(keep).eval();
             }
+        }
+        // One sample has zero trapezoid weight, so the force would be zero.
+        if (tvec.size() < 2) {
+            throw std::invalid_argument(
+                "Excitation IRF: body" + std::to_string(b + 1) + " keeps " + std::to_string(tvec.size()) +
+                " lag(s) of hydro_coeffs/excitation/impulse_response_fun/t" +
+                (truncation_time > 0.0 ? " at excitation truncation time " + std::to_string(truncation_time) + " s"
+                                       : std::string()) +
+                "; the convolution needs at least two. Increase the truncation time or check the BEM file");
         }
 
         // The convolution reuses body1's elevation samples at each retained lag.

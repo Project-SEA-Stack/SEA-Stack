@@ -9,6 +9,7 @@
 #include <array>
 #include <cmath>
 #include <fstream>
+#include <limits>
 #include <functional>
 #include <sstream>
 #include <stdexcept>
@@ -269,28 +270,6 @@ bool ParseYAMLLine(const std::string& line, std::string& key, std::string& value
     return true;
 }
 
-/**
- * @brief Parse a double value from string.
- * 
- * @param str The string to parse
- * @param default_val Default value if parsing fails
- * @return Parsed double value
- */
-double ParseDouble(const std::string& str, double default_val = 0.0) {
-    try {
-        return std::stod(str);
-    } catch (const std::exception&) {
-        return default_val;
-    }
-}
-
-/**
- * @brief Parse a boolean value from string.
- * 
- * @param str The string to parse
- * @param default_val Default value if parsing fails
- * @return Parsed boolean value
- */
 /// Parse true/false (also yes/no, 1/0); throw naming `what` for anything else.
 bool ParseStrictBool(const std::string& token, const std::string& what) {
     std::string lower = StripMatchingQuotes(Trim(token));
@@ -298,18 +277,6 @@ bool ParseStrictBool(const std::string& token, const std::string& what) {
     if (lower == "true" || lower == "yes" || lower == "1") return true;
     if (lower == "false" || lower == "no" || lower == "0") return false;
     throw std::runtime_error(what + " must be true or false; got \"" + token + "\"");
-}
-
-bool ParseBool(const std::string& str, bool default_val = true) {
-    std::string lower = str;
-    std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
-    
-    if (lower == "true" || lower == "yes" || lower == "1") {
-        return true;
-    } else if (lower == "false" || lower == "no" || lower == "0") {
-        return false;
-    }
-    return default_val;
 }
 
 /**
@@ -468,6 +435,51 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
         radiation_method_line = line_number;
         radiation_method_key = key_path;
         data.radiation_method = value;
+    };
+
+    // Scalar setting values. An empty value keeps the default. Any other value
+    // must be one complete token: "2,5", "8 s" or "ture" stop with the line
+    // instead of being read as 2, 8 or the default.
+    auto value_error = [&](const std::string& token, const char* expected) {
+        return std::runtime_error(Location(hydro_file_path, line_number) + "\"" + Trim(line) + "\": the value \"" +
+                                  Trim(token) + "\" is not " + expected);
+    };
+    auto ParseDouble = [&](const std::string& str, double default_val) {
+        const std::string token = Trim(str);
+        if (token.empty()) return default_val;
+        size_t pos = 0;
+        double v = 0.0;
+        try {
+            v = std::stod(token, &pos);
+        } catch (const std::exception&) {
+            pos = 0;
+        }
+        if (pos == 0 || pos != token.size()) throw value_error(str, "a number");
+        return v;
+    };
+    auto ParseInt = [&](const std::string& str, int default_val) {
+        const std::string token = Trim(str);
+        if (token.empty()) return default_val;
+        size_t pos = 0;
+        long long v = 0;
+        try {
+            v = std::stoll(token, &pos);
+        } catch (const std::exception&) {
+            pos = 0;
+        }
+        if (pos == 0 || pos != token.size() || v < std::numeric_limits<int>::min() ||
+            v > std::numeric_limits<int>::max()) {
+            throw value_error(str, "an integer");
+        }
+        return static_cast<int>(v);
+    };
+    auto ParseBool = [&](const std::string& str, bool default_val) {
+        std::string lower = Trim(str);
+        if (lower.empty()) return default_val;
+        std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
+        if (lower == "true" || lower == "yes" || lower == "1") return true;
+        if (lower == "false" || lower == "no" || lower == "0") return false;
+        throw value_error(str, "true or false");
     };
 
     // Most recent "key:" line and whether its value was empty; used to name
@@ -880,11 +892,7 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
                     if (key == "type") {
                         kp.smoothing_type = value;
                     } else if (key == "window_length") {
-                        try { kp.smoothing_window = std::stoi(value); }
-                        catch (const std::exception&) {
-                            LOG_WARNING("Invalid integer for radiation.smoothing.window_length: \""
-                                        << value << "\"; using default");
-                        }
+                        kp.smoothing_window = ParseInt(value, kp.smoothing_window);
                     } else {
                         ThrowUnknownKey(hydro_file_path, line_number,
                                         "'hydrodynamics.radiation.smoothing." + key + "'", kSmoothingKeys);
@@ -917,11 +925,7 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
                     }
                 } else if (in_radiation_state_space && indent == 6) {
                     if (key == "max_order") {
-                        try { data.ss_max_order = std::stoi(value); }
-                        catch (const std::exception&) {
-                            LOG_WARNING("Invalid integer for state_space.max_order: \""
-                                        << value << "\"; using default");
-                        }
+                        data.ss_max_order = ParseInt(value, data.ss_max_order);
                     } else if (key == "r2_threshold") {
                         const std::string what = Location(hydro_file_path, line_number) +
                                                  "radiation.state_space.r2_threshold";
@@ -930,17 +934,9 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
                             throw std::runtime_error(what + " must be in (0, 1]; got " + value);
                         }
                     } else if (key == "max_hankel_size") {
-                        try { data.ss_max_hankel_size = std::stoi(value); }
-                        catch (const std::exception&) {
-                            LOG_WARNING("Invalid integer for state_space.max_hankel_size: \""
-                                        << value << "\"; using default");
-                        }
+                        data.ss_max_hankel_size = ParseInt(value, data.ss_max_hankel_size);
                     } else if (key == "r2_num_samples") {
-                        try { data.ss_r2_num_samples = std::stoi(value); }
-                        catch (const std::exception&) {
-                            LOG_WARNING("Invalid integer for state_space.r2_num_samples: \""
-                                        << value << "\"; using default");
-                        }
+                        data.ss_r2_num_samples = ParseInt(value, data.ss_r2_num_samples);
                     } else {
                         ThrowUnknownKey(hydro_file_path, line_number,
                                         "'hydrodynamics.radiation.state_space." + key + "'", kStateSpaceKeys);
@@ -1148,17 +1144,9 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
                     }
                     if (in_waves_discretization && indent >= 6) {
                         if (key_lower == "n_omega") {
-                            try { data.waves.discretization.n_omega = std::stoi(value); }
-                            catch (const std::exception&) {
-                                LOG_WARNING("Invalid integer for waves.discretization.n_omega: \""
-                                            << value << "\"; using default");
-                            }
+                            data.waves.discretization.n_omega = ParseInt(value, data.waves.discretization.n_omega);
                         } else if (key_lower == "n_theta") {
-                            try { data.waves.discretization.n_theta = std::stoi(value); }
-                            catch (const std::exception&) {
-                                LOG_WARNING("Invalid integer for waves.discretization.n_theta: \""
-                                            << value << "\"; using default");
-                            }
+                            data.waves.discretization.n_theta = ParseInt(value, data.waves.discretization.n_theta);
                         } else {
                             ThrowUnknownKey(hydro_file_path, line_number,
                                             "'hydrodynamics.waves.discretization." + key + "'", kDiscretizationKeys);
@@ -1280,12 +1268,7 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
                             if (p.first == "start") { start = ParseDouble(p.second, 0.0); hasS = true; }
                             else if (p.first == "stop") { stop = ParseDouble(p.second, 0.0); hasE = true; }
                             else if (p.first == "num") {
-                                try { num = std::stoi(p.second); }
-                                catch (const std::exception&) {
-                                    LOG_WARNING("Invalid integer for waves.period.linspace.num: \""
-                                                << p.second << "\"; defaulting to 0");
-                                    num = 0;
-                                }
+                                num = ParseInt(p.second, 0);
                                 hasN = true;
                             } else {
                                 ThrowUnknownKey(hydro_file_path, line_number,
@@ -1359,12 +1342,7 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
                     } else if (!in_period_block && key_lower == "spectrum") {
                         data.waves.spectrum = value;
                     } else if (!in_period_block && key_lower == "seed") {
-                        try { data.waves.seed = std::stoi(value); }
-                        catch (const std::exception&) {
-                            LOG_WARNING("Invalid integer for waves.seed: \""
-                                        << value << "\"; using random seed");
-                            data.waves.seed = -1;
-                        }
+                        data.waves.seed = ParseInt(value, data.waves.seed);
                     } else if (!in_period_block && (key_lower == "eta_file" || key_lower == "eta_file_path")) {
                         data.waves.eta_file = ResolvePath(value, hydro_file_path);
                     } else if (!in_period_block && key_lower == "method") {
@@ -1385,12 +1363,7 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
                     } else if (!in_period_block && key_lower == "frequency_max") {
                         data.waves.frequency_max = ParseDouble(value, 0.0);
                     } else if (!in_period_block && key_lower == "nfrequencies") {
-                        try { data.waves.nfrequencies = std::stoi(value); }
-                        catch (const std::exception&) {
-                            LOG_WARNING("Invalid integer for waves.nfrequencies: \""
-                                        << value << "\"; using default");
-                            data.waves.nfrequencies = 0;
-                        }
+                        data.waves.nfrequencies = ParseInt(value, data.waves.nfrequencies);
                     } else if (!in_period_block && key_lower == "gamma") {
                         data.waves.gamma = ParseDouble(value, 3.3);
                     } else if (!in_period_block && key_lower == "depth") {
@@ -1422,9 +1395,7 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
                     std::string key_lower = key;
                     std::transform(key_lower.begin(), key_lower.end(), key_lower.begin(), ::tolower);
                     if (key_lower == "enabled") {
-                        std::string val_lower = value;
-                        std::transform(val_lower.begin(), val_lower.end(), val_lower.begin(), ::tolower);
-                        data.moordyn_enabled = (val_lower == "true" || val_lower == "1" || val_lower == "yes");
+                        data.moordyn_enabled = ParseBool(value, false);
                     } else if (key_lower == "input_file") {
                         data.moordyn_input_file = ResolvePath(value, hydro_file_path);
                     } else if (key_lower == "bodies" && value.empty()) {
