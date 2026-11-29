@@ -29,7 +29,8 @@ SingleRunConfig ReadCellConfigYAML(const std::string& path);
 void WriteCellResultYAML(const std::string& path,
                          const SingleRunResult& result, const std::string& cell_label = {});
 
-/// Read a SingleRunResult from a YAML sidecar file.
+/// Read a SingleRunResult from a YAML sidecar file, including the cell_index
+/// the child received (the campaign compares it with the cell it launched).
 SingleRunResult ReadCellResultYAML(const std::string& path, const std::string& expected_label = {});
 
 }  // namespace seastack::app

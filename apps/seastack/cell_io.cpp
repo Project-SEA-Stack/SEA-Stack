@@ -24,6 +24,8 @@ void WriteCellConfigYAML(const std::string& path,
     out << YAML::BeginMap;
     out << YAML::Key << "model_file"      << YAML::Value << config.model_file;
     out << YAML::Key << "simulation_file" << YAML::Value << config.simulation_file;
+    out << YAML::Key << "setup_file"      << YAML::Value << config.setup_file;
+    out << YAML::Key << "cell_index"      << YAML::Value << YAML::Flow << config.cell_index;
 
     // Write hydro file path (for subprocess to load and patch)
     if (auto* hp = std::get_if<std::string>(&config.hydro_source)) {
@@ -94,6 +96,8 @@ SingleRunConfig ReadCellConfigYAML(const std::string& path) {
     SingleRunConfig cfg;
     cfg.model_file      = node["model_file"].as<std::string>();
     cfg.simulation_file = node["simulation_file"].as<std::string>();
+    cfg.setup_file      = node["setup_file"].as<std::string>("");
+    if (node["cell_index"]) cfg.cell_index = node["cell_index"].as<std::vector<int>>();
 
     // Load hydro file, then patch wave overrides
     std::string hydro_file;
@@ -162,6 +166,7 @@ void WriteCellResultYAML(const std::string& path,
     out << YAML::BeginMap;
     out << YAML::Key << "exit_code"           << YAML::Value << result.exit_code;
     out << YAML::Key << "cell_label"          << YAML::Value << cell_label;
+    out << YAML::Key << "cell_index"          << YAML::Value << YAML::Flow << result.cell_index;
     out << YAML::Key << "diverged"            << YAML::Value << result.diverged;
     out << YAML::Key << "sim_time_final"      << YAML::Value << result.sim_time_final;
     out << YAML::Key << "wall_time_s"         << YAML::Value << result.wall_time_s;
@@ -186,6 +191,7 @@ SingleRunResult ReadCellResultYAML(const std::string& path, const std::string& e
     if (!expected_label.empty() && node["cell_label"].as<std::string>() != expected_label)
         throw std::runtime_error("Cell result identity mismatch: " + path);
     SingleRunResult result;
+    if (node["cell_index"]) result.cell_index = node["cell_index"].as<std::vector<int>>();
     result.exit_code = node["exit_code"].as<int>();
     result.diverged = node["diverged"].as<bool>();
     result.sim_time_final = node["sim_time_final"].as<double>();

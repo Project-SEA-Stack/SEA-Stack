@@ -17,6 +17,7 @@
 #include <seastack/infra/logging.h>
 #include <seastack/hydro/config/yaml_parser.h>
 #include <seastack/hydro/config/hydro_config.h>
+#include <seastack/adapters/chrono/setup_from_yaml.h>
 
 #ifdef SEASTACK_HAVE_EXTERNAL
 #include "external_pto_yaml.h"
@@ -30,6 +31,7 @@
 #include <yaml-cpp/yaml.h>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
@@ -39,6 +41,7 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <numeric>
 #include <sstream>
 #include <string>
@@ -51,7 +54,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#include <seastack/core/windows_argv.h>
+#include <seastack/core/internal/windows_argv.h>
 #else
 #include <cerrno>
 #include <fcntl.h>
@@ -142,7 +145,7 @@ int RunCellProcess(const std::filesystem::path& exe, const std::filesystem::path
     if (debug) args.emplace_back(L"--debug");
     args.emplace_back(L"--run-cell");
     args.push_back(config.wstring());
-    auto line = WindowsCommandLine(args);
+    auto line = seastack::internal::WindowsCommandLine(args);
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
     PROCESS_INFORMATION process{};
@@ -188,7 +191,10 @@ struct ScatterEntry {
 struct CampaignConfig {
     // Case paths (resolved)
     std::string case_directory;
-    std::string setup_file;   // empty = auto-detect
+    std::string setup_file;   // case.setup as given (relative to the case directory); empty = discover
+    std::string setup_path;   // resolved setup file, carried to every cell; empty = none
+    std::string setup_source; // how setup_path was chosen (recorded in the summary)
+    std::string seed_source;  // where the seed axis values come from (recorded in the summary)
     std::string model_file;
     std::string simulation_file;
     std::string hydro_file;
@@ -227,13 +233,18 @@ struct CampaignConfig {
     int max_workers = 1;  // 1 = serial (in-process); >1 = subprocess parallelism
 };
 
+/// Cell state (RUNTIME_OUTPUT.md): ok; excluded, intentionally not run (the
+/// steepness filter); failed. The codes are those of /cells/status.
 enum class CellStatus : uint8_t {
-    kOk             = 0,
-    kSkippedInvalid = 1,
-    kFailed         = 2
+    kOk       = 0,
+    kExcluded = 1,
+    kFailed   = 2
 };
 
 struct CellRecord {
+    /// Identity: position on the hs, tp, heading and seed axes. Carried in the
+    /// cell configuration and result and checked when the result is applied.
+    std::array<int, 4> index{};
     double hs         = 0.0;
     double tp         = 0.0;
     double heading_deg = 0.0;
@@ -250,12 +261,36 @@ struct CellRecord {
     std::vector<double> pto_total_power_W;
 };
 
+/// Directory name and log label in the v1.1.0 form, e.g. Hs=2.3_Tp=8_Dir=0_S=1
+/// (six significant digits). It is not the cell's identity (CellRecord::index):
+/// a campaign in which two cells would share a name stops before any cell runs.
 std::string CellRecordLabel(const CellRecord& c) {
     std::ostringstream label;
-    label << std::setprecision(std::numeric_limits<double>::max_digits10);
     label << "Hs=" << c.hs << "_Tp=" << c.tp << "_Dir=" << c.heading_deg << "_S=" << c.seed;
     return label.str();
 }
+
+std::string CellIndexText(const std::vector<int>& index) {
+    if (index.size() != 4) return "(none)";
+    return "(hs " + std::to_string(index[0]) + ", tp " + std::to_string(index[1]) + ", heading " +
+           std::to_string(index[2]) + ", seed " + std::to_string(index[3]) + ")";
+}
+
+std::vector<int> CellIndexVector(const CellRecord& c) { return {c.index.begin(), c.index.end()}; }
+
+/// Coverage of the scatter table by ok cells, and the AEP when it is complete
+/// (RUNTIME_OUTPUT.md): every scatter row with positive probability is matched
+/// by exactly one ok cell.
+struct AepCoverage {
+    bool requested = false;
+    bool complete = false;
+    std::string reason;  ///< Why the AEP is unavailable; empty when complete.
+    double annual_energy_Wh = std::numeric_limits<double>::quiet_NaN();
+    double probability_covered = 0.0;   ///< Sum of the matched positive probabilities.
+    double probability_positive = 0.0;  ///< Sum of all positive probabilities in the table.
+    int matched_cells = 0;
+    int ok_cells = 0;
+};
 
 // ============================================================================
 // Helpers
@@ -270,17 +305,27 @@ AxisSpec ParseAxisValues(const YAML::Node& node) {
         }
     } else if (node.IsMap() && node["linspace"]) {
         auto ls = node["linspace"];
+        if (node.size() != 1) throw std::runtime_error("an axis map holds only linspace");
+        if (!ls.IsMap() || ls.size() != 3 || !ls["start"] || !ls["stop"] || !ls["num"]) {
+            throw std::runtime_error("linspace needs exactly start, stop and num");
+        }
         double start = ls["start"].as<double>();
         double stop  = ls["stop"].as<double>();
         int    num   = ls["num"].as<int>();
-        if (num < 1) num = 1;
+        // v1.1.0 ran a single cell at start for num 0 or below, without a message.
+        if (num < 1) throw std::runtime_error("linspace num must be at least 1");
         for (int i = 0; i < num; ++i) {
             double val = (num == 1) ? start : start + i * (stop - start) / (num - 1);
             spec.values.push_back(val);
         }
     } else if (node.IsScalar()) {
         spec.values.push_back(node.as<double>());
+    } else {
+        // Any other form (e.g. {values: [...]}, an empty entry) would otherwise
+        // leave the axis empty, so the template's value would run unannounced.
+        throw std::runtime_error("an axis must be a list [a, b, ...], {linspace: {start, stop, num}} or a number");
     }
+    if (spec.values.empty()) throw std::runtime_error("an axis has no values");
     return spec;
 }
 
@@ -415,14 +460,21 @@ CampaignConfig ParseCampaignYAML(const std::string& yaml_path) {
     if (!root["axes"] || !root["axes"]["hs"] || !root["axes"]["tp"]) {
         throw std::runtime_error("Campaign YAML must have 'axes' with at least 'hs' and 'tp'");
     }
-    cfg.hs = ParseAxisValues(root["axes"]["hs"]);
-    cfg.tp = ParseAxisValues(root["axes"]["tp"]);
+    auto axis = [&](const char* name) {
+        try {
+            return ParseAxisValues(root["axes"][name]);
+        } catch (const std::exception& e) {
+            throw std::runtime_error(std::string("axes.") + name + ": " + e.what());
+        }
+    };
+    cfg.hs = axis("hs");
+    cfg.tp = axis("tp");
     if (cfg.hs.values.empty() || cfg.tp.values.empty()) throw std::runtime_error("hs and tp axes must be non-empty");
     if (root["axes"]["heading"]) {
-        cfg.heading = ParseAxisValues(root["axes"]["heading"]);
+        cfg.heading = axis("heading");
     }
     if (root["axes"]["seed"]) {
-        cfg.seed = ParseAxisValues(root["axes"]["seed"]);
+        cfg.seed = axis("seed");
     }
 
     // Filters
@@ -470,7 +522,14 @@ CampaignConfig ParseCampaignYAML(const std::string& yaml_path) {
     return cfg;
 }
 
-/// Resolve model/sim/hydro from the case directory using setup discovery.
+/// Resolve the base case's setup, model, simulation and hydro files, once per
+/// campaign.
+///
+/// Setup: an explicit case.setup (relative to the case directory) takes
+/// precedence and must exist. Otherwise model.setup.yaml, else the only
+/// *.setup.yaml in the directory; several candidates are an error. Files the
+/// setup does not name are discovered by suffix (*.model.yaml,
+/// *.simulation.yaml, *.hydro.yaml); several candidates are an error.
 bool ResolveCaseFiles(CampaignConfig& cfg) {
     namespace fs = std::filesystem;
     fs::path case_dir(cfg.case_directory);
@@ -478,13 +537,52 @@ bool ResolveCaseFiles(CampaignConfig& cfg) {
         seastack::infra::cli::LogError("Campaign case directory not found: " + cfg.case_directory);
         return false;
     }
+    // Regular files of the case directory whose name ends with `suffix`, sorted.
+    auto matching = [&](const std::string& suffix) {
+        std::vector<fs::path> found;
+        for (const auto& entry : fs::directory_iterator(case_dir)) {
+            const std::string name = entry.path().filename().u8string();
+            if (entry.is_regular_file() && name.size() > suffix.size() &&
+                name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0) {
+                found.push_back(entry.path());
+            }
+        }
+        std::sort(found.begin(), found.end());
+        return found;
+    };
+    auto names = [](const std::vector<fs::path>& paths) {
+        std::string list;
+        for (const auto& path : paths) list += (list.empty() ? "" : ", ") + path.filename().u8string();
+        return list;
+    };
 
-    auto setup_path = seastack::infra::FindSetupFile(case_dir);
-    if (setup_path.empty() && !cfg.setup_file.empty()) {
-        setup_path = case_dir / cfg.setup_file;
+    fs::path setup_path;
+    if (!cfg.setup_file.empty()) {
+        setup_path = case_dir / fs::u8path(cfg.setup_file);
+        if (!fs::is_regular_file(setup_path)) {
+            seastack::infra::cli::LogError("[campaign] case.setup names " + setup_path.lexically_normal().string() +
+                                           ", which is not a file");
+            return false;
+        }
+        cfg.setup_source = "case.setup";
+    } else if (fs::is_regular_file(case_dir / "model.setup.yaml")) {
+        setup_path = case_dir / "model.setup.yaml";
+        cfg.setup_source = "discovered: model.setup.yaml in the case directory";
+    } else {
+        const auto setups = matching(".setup.yaml");
+        if (setups.size() > 1) {
+            seastack::infra::cli::LogError("[campaign] The case directory has several setup files (" + names(setups) +
+                                           "); name one with case.setup");
+            return false;
+        }
+        if (setups.size() == 1) {
+            setup_path = setups.front();
+            cfg.setup_source = "discovered: the only *.setup.yaml in the case directory";
+        }
     }
 
-    if (!setup_path.empty() && fs::exists(setup_path)) {
+    if (!setup_path.empty()) {
+        cfg.setup_path = setup_path.lexically_normal().string();
         auto sc = seastack::infra::ParseSetupFile(setup_path);
         if (sc.has_model_file)
             cfg.model_file = (case_dir / sc.model_file).lexically_normal().string();
@@ -508,26 +606,26 @@ bool ResolveCaseFiles(CampaignConfig& cfg) {
             return false;
         }
 #endif
+    } else {
+        cfg.setup_source = "none: no setup file in the case directory";
     }
 
-    // Fallback auto-detection
-    auto find_first = [&](const std::string& pattern) -> std::string {
-        std::vector<fs::path> matches;
-        for (const auto& entry : fs::directory_iterator(case_dir)) {
-            if (entry.is_regular_file() && entry.path().filename().u8string().find(pattern) != std::string::npos) {
-                matches.push_back(entry.path());
-            }
+    // Files the setup does not name: the only match in the case directory.
+    auto discover = [&](const std::string& suffix, std::string& file) {
+        if (!file.empty()) return true;
+        const auto found = matching(suffix);
+        if (found.size() > 1) {
+            seastack::infra::cli::LogError("[campaign] The case directory has several *" + suffix + " files (" +
+                                           names(found) + ") and no setup file names one");
+            return false;
         }
-        if (!matches.empty()) {
-            std::sort(matches.begin(), matches.end());
-            return matches.front().lexically_normal().string();
-        }
-        return {};
+        if (found.size() == 1) file = found.front().lexically_normal().string();
+        return true;
     };
-
-    if (cfg.model_file.empty()) cfg.model_file = find_first(".model.yaml");
-    if (cfg.simulation_file.empty()) cfg.simulation_file = find_first(".simulation.yaml");
-    if (cfg.hydro_file.empty()) cfg.hydro_file = find_first(".hydro.yaml");
+    if (!discover(".model.yaml", cfg.model_file) || !discover(".simulation.yaml", cfg.simulation_file) ||
+        !discover(".hydro.yaml", cfg.hydro_file)) {
+        return false;
+    }
 
     if (cfg.model_file.empty() || cfg.simulation_file.empty()) {
         seastack::infra::cli::LogError("Could not resolve model and simulation YAML from case: " + cfg.case_directory);
@@ -580,7 +678,8 @@ bool FillPowerMatrixBuffers(const CampaignConfig& cfg,
     for (size_t i_hs = 0; i_hs < n_hs; ++i_hs) {
         for (size_t i_tp = 0; i_tp < n_tp; ++i_tp, ++idx) {
             const CellRecord& c = cells[idx];
-            if (!NearlyEqualAxis(c.hs, cfg.hs.values[i_hs]) ||
+            if (c.index[0] != static_cast<int>(i_hs) || c.index[1] != static_cast<int>(i_tp) ||
+                !NearlyEqualAxis(c.hs, cfg.hs.values[i_hs]) ||
                 !NearlyEqualAxis(c.tp, cfg.tp.values[i_tp]) ||
                 !NearlyEqualAxis(c.heading_deg, heading0) || c.seed != seed0) {
                 return false;
@@ -596,28 +695,48 @@ bool FillPowerMatrixBuffers(const CampaignConfig& cfg,
     return true;
 }
 
-/// Write the sparse summary HDF5 file.
+/// Write the sparse summary HDF5 file (summary version 2, RUNTIME_OUTPUT.md).
+/// /meta@file_complete is written last, after a checked flush of everything
+/// else; a file without it is partial.
 void WriteSummaryHDF5(const std::string& path,
                       const std::vector<CellRecord>& cells,
                       const CampaignConfig& cfg,
                       const std::string& campaign_yaml_path,
-                      double aep_wh,
-                      bool scatter_requested,
-                      int matched_cells,
-                      int total_ok_cells) {
+                      const AepCoverage& aep) {
     seastack::hydro_io::H5Writer writer(path);
 
     // /meta
     auto g_meta = writer.RequireGroup("/meta");
-    const auto completed = std::count_if(cells.begin(), cells.end(),
-        [](const auto& c) { return c.status == CellStatus::kOk; });
-    g_meta.WriteAttribute("complete", std::string(completed == cells.size() ? "true" : "false"));
-    g_meta.WriteAttribute("version", std::string("1"));
+    const auto count = [&](CellStatus status) {
+        return static_cast<double>(std::count_if(cells.begin(), cells.end(),
+                                                 [&](const auto& c) { return c.status == status; }));
+    };
+    const double n_ok = count(CellStatus::kOk);
+    const double n_excluded = count(CellStatus::kExcluded);
+    const double n_failed = count(CellStatus::kFailed);
+    g_meta.WriteAttribute("version", std::string("2"));
     g_meta.WriteAttribute("seastack_version", std::string(SEASTACK_VERSION_FULL));
     g_meta.WriteAttribute("campaign_file", campaign_yaml_path);
+    g_meta.WriteAttribute("setup_file", cfg.setup_path);
+    g_meta.WriteAttribute("setup_source", cfg.setup_source);
     g_meta.WriteAttribute("model_file", cfg.model_file);
     g_meta.WriteAttribute("simulation_file", cfg.simulation_file);
     g_meta.WriteAttribute("hydro_template", cfg.hydro_file);
+    g_meta.WriteAttribute("seed_source", cfg.seed_source);
+    g_meta.WriteAttribute("cells_total", static_cast<double>(cells.size()));
+    g_meta.WriteAttribute("cells_ok", n_ok);
+    g_meta.WriteAttribute("cells_excluded", n_excluded);
+    g_meta.WriteAttribute("cells_failed", n_failed);
+    // Every cell that was not excluded is ok.
+    g_meta.WriteAttribute("matrix_complete", std::string(n_failed == 0.0 ? "true" : "false"));
+    if (!aep.requested) {
+        g_meta.WriteAttribute("aep_status", std::string("not_requested"));
+    } else {
+        g_meta.WriteAttribute("aep_status", std::string(aep.complete ? "complete" : "unavailable"));
+        if (!aep.complete) g_meta.WriteAttribute("aep_reason", aep.reason);
+        g_meta.WriteAttribute("aep_probability_covered", aep.probability_covered);
+        g_meta.WriteAttribute("aep_probability_positive", aep.probability_positive);
+    }
     g_meta.WriteAttribute("mean_absorbed_power_W_units", std::string("W"));
     g_meta.WriteAttribute("mean_absorbed_power_W_long_name",
                           std::string("time_mean_viscous_damper_power_sum_PTOs"));
@@ -675,6 +794,14 @@ void WriteSummaryHDF5(const std::string& path,
 
     auto g_cells = writer.RequireGroup("/cells");
     g_cells.WriteAttribute("table_role", std::string("sparse_cell_records"));
+    g_cells.WriteAttribute("status_codes", std::string("0=ok 1=excluded 2=failed"));
+    // Cell identity: zero-based position on each axis.
+    for (int axis = 0; axis < 4; ++axis) {
+        static const char* const kIndexNames[] = {"hs_index", "tp_index", "heading_index", "seed_index"};
+        std::vector<double> position(n);
+        for (size_t i = 0; i < n; ++i) position[i] = static_cast<double>(cells[i].index[axis]);
+        g_cells.WriteDataset(kIndexNames[axis], position, dims);
+    }
     g_cells.WriteDataset("hs",                      hs_vec,      dims);
     g_cells.WriteDataset("tp",                      tp_vec,      dims);
     g_cells.WriteDataset("heading_deg",             heading_vec, dims);
@@ -710,7 +837,7 @@ void WriteSummaryHDF5(const std::string& path,
         g_matrix.WriteAttribute("axis_1", std::string("tp"));
         g_matrix.WriteAttribute("mean_absorbed_power_W_units", std::string("W"));
         g_matrix.WriteAttribute("total_absorbed_energy_J_units", std::string("J"));
-        g_matrix.WriteAttribute("cell_status_codes", std::string("0=ok 1=skipped_invalid 2=failed"));
+        g_matrix.WriteAttribute("cell_status_codes", std::string("0=ok 1=excluded 2=failed"));
         std::array<hsize_t, 1> ax0{static_cast<hsize_t>(n_hs_mat)};
         std::array<hsize_t, 1> ax1{static_cast<hsize_t>(n_tp_mat)};
         g_matrix.WriteDataset("hs", cfg.hs.values, ax0);
@@ -747,15 +874,25 @@ void WriteSummaryHDF5(const std::string& path,
         }
     }
 
-    // /aep — always written when scatter data was requested
-    if (scatter_requested) {
+    // /aep only when the coverage is complete (/meta@aep_status says why not).
+    if (aep.requested && aep.complete) {
         auto g_aep = writer.RequireGroup("/aep");
-        g_aep.WriteAttribute("annual_energy_Wh", aep_wh);
+        g_aep.WriteAttribute("annual_energy_Wh", aep.annual_energy_Wh);
         g_aep.WriteAttribute("hours_per_year", 8766.0);
         g_aep.WriteAttribute("method", std::string("weighted_sum"));
-        g_aep.WriteAttribute("matched_cells", static_cast<double>(matched_cells));
-        g_aep.WriteAttribute("total_ok_cells", static_cast<double>(total_ok_cells));
+        g_aep.WriteAttribute("matched_cells", static_cast<double>(aep.matched_cells));
+        g_aep.WriteAttribute("total_ok_cells", static_cast<double>(aep.ok_cells));
+        g_aep.WriteAttribute("probability_covered", aep.probability_covered);
     }
+
+    // Completeness marker, last: everything above is flushed (an error throws).
+    writer.Flush();
+    if (std::getenv("SEASTACK_TEST_INTERRUPT_SUMMARY")) {
+        // Tests only: stop as an interrupted write would, before the marker.
+        std::_Exit(9);
+    }
+    g_meta.WriteAttribute("file_complete", std::string("true"));
+    writer.Flush();
 }
 #endif
 
@@ -811,6 +948,10 @@ int RunCampaign(const std::string& campaign_yaml_path,
         return 1;
     }
     seastack::infra::cli::LogInfo("[campaign] Base case: " + cfg.case_directory);
+    seastack::infra::cli::LogInfo("[campaign] Setup:     " +
+                                  (cfg.setup_path.empty() ? std::string("none")
+                                                          : fs::path(cfg.setup_path).filename().string()) +
+                                  " (" + cfg.setup_source + ")");
     seastack::infra::cli::LogInfo("[campaign] Model:     " + fs::path(cfg.model_file).filename().string());
     seastack::infra::cli::LogInfo("[campaign] Sim:       " + fs::path(cfg.simulation_file).filename().string());
     seastack::infra::cli::LogInfo("[campaign] Hydro:     " + (cfg.hydro_file.empty() ? "none" : fs::path(cfg.hydro_file).filename().string()));
@@ -846,38 +987,109 @@ int RunCampaign(const std::string& campaign_yaml_path,
     if (cfg.heading.values.empty()) {
         cfg.heading.values.push_back(hydro_template.waves.direction);
     }
-    if (cfg.seed.values.empty()) {
-        int template_seed = (hydro_template.waves.seed >= 0) ? hydro_template.waves.seed : 1;
-        cfg.seed.values.push_back(static_cast<double>(template_seed));
+    // The seed in each cell's label is the seed it simulates.
+    std::string template_type = hydro_template.waves.type;
+    std::transform(template_type.begin(), template_type.end(), template_type.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (!cfg.seed.values.empty()) {
+        // FixedSeaReason has excluded still water, partitions and eta files, so
+        // only a single irregular spectrum has random phases.
+        if (template_type != "irregular") {
+            seastack::infra::cli::LogError("[campaign] A seed axis needs a sea with random phases; the template's sea "
+                                           "(waves.type: " + hydro_template.waves.type + ") has none");
+            return 1;
+        }
+        for (double seed : cfg.seed.values) {
+            if (!std::isfinite(seed) || std::trunc(seed) != seed || seed < 1.0 ||
+                seed > std::numeric_limits<int>::max()) {
+                std::ostringstream value;
+                value << std::setprecision(std::numeric_limits<double>::max_digits10) << seed;
+                seastack::infra::cli::LogError("[campaign] Seed axis value " + value.str() +
+                                               " is not an integer from 1 to " +
+                                               std::to_string(std::numeric_limits<int>::max()) +
+                                               " (0 and below select the wave model's default seed)");
+                return 1;
+            }
+        }
+        cfg.seed_source = "axis";
+    } else if (hydro_template.waves.seed < 0) {
+        // The template sets no seed (or a negative one): campaigns have always used 1.
+        cfg.seed.values.push_back(1.0);
+        cfg.seed_source = "campaign default 1: the template's waves.seed is unset or negative";
+    } else {
+        // The seed the wave model uses for the template's value (0 or below
+        // selects its default), so the label names the seed simulated.
+        const int simulated = seastack::chrono::SeaStateDefinitionFromYAML(hydro_template.waves).seed;
+        cfg.seed.values.push_back(static_cast<double>(simulated));
+        cfg.seed_source = hydro_template.waves.seed > 0
+                              ? std::string("template")
+                              : "template: waves.seed " + std::to_string(hydro_template.waves.seed) +
+                                    " selects the wave model's default " + std::to_string(simulated);
+    }
+
+    // Axis values are finite, and a value is not repeated on its axis.
+    {
+        const std::pair<const char*, const AxisSpec*> axes[] = {
+            {"hs", &cfg.hs}, {"tp", &cfg.tp}, {"heading", &cfg.heading}, {"seed", &cfg.seed}};
+        for (const auto& [name, axis] : axes) {
+            for (size_t i = 0; i < axis->values.size(); ++i) {
+                std::ostringstream value;
+                value << std::setprecision(std::numeric_limits<double>::max_digits10) << axis->values[i];
+                if (!std::isfinite(axis->values[i])) {
+                    seastack::infra::cli::LogError(std::string("[campaign] Axis ") + name + " value " + value.str() +
+                                                   " is not finite");
+                    return 1;
+                }
+                for (size_t j = 0; j < i; ++j) {
+                    if (axis->values[j] == axis->values[i]) {
+                        seastack::infra::cli::LogError(std::string("[campaign] Axis ") + name + " repeats the value " +
+                                                       value.str() + " (positions " + std::to_string(j) + " and " +
+                                                       std::to_string(i) + ")");
+                        return 1;
+                    }
+                }
+            }
+        }
     }
 
     // 4. Enumerate cells (Cartesian product) and apply steepness filter
     std::vector<CellRecord> cells;
-    std::set<std::string> labels;
-    for (double hs : cfg.hs.values) {
-        for (double tp : cfg.tp.values) {
-            for (double heading : cfg.heading.values) {
-                for (double seed_d : cfg.seed.values) {
+    std::map<std::string, std::array<int, 4>> labels;  // directory name -> first cell with it
+    for (size_t i_hs = 0; i_hs < cfg.hs.values.size(); ++i_hs) {
+        const double hs = cfg.hs.values[i_hs];
+        for (size_t i_tp = 0; i_tp < cfg.tp.values.size(); ++i_tp) {
+            const double tp = cfg.tp.values[i_tp];
+            for (size_t i_heading = 0; i_heading < cfg.heading.values.size(); ++i_heading) {
+                const double heading = cfg.heading.values[i_heading];
+                for (size_t i_seed = 0; i_seed < cfg.seed.values.size(); ++i_seed) {
+                    const double seed_d = cfg.seed.values[i_seed];
                     CellRecord cell;
+                    cell.index = {static_cast<int>(i_hs), static_cast<int>(i_tp), static_cast<int>(i_heading),
+                                  static_cast<int>(i_seed)};
                     cell.hs          = hs;
                     cell.tp          = tp;
                     cell.heading_deg = heading;
-                    if (!std::isfinite(hs) || !std::isfinite(tp) || !std::isfinite(heading) ||
-                        !std::isfinite(seed_d) || std::trunc(seed_d) != seed_d ||
-                        seed_d < std::numeric_limits<int>::min() || seed_d > std::numeric_limits<int>::max()) {
-                        seastack::infra::cli::LogError("[campaign] Axes must be finite and seeds must be integers");
+                    if (std::trunc(seed_d) != seed_d || seed_d < std::numeric_limits<int>::min() ||
+                        seed_d > std::numeric_limits<int>::max()) {
+                        seastack::infra::cli::LogError("[campaign] Seeds must be integers");
                         return 1;
                     }
                     cell.seed = static_cast<int>(seed_d);
-                    if (!labels.insert(CellRecordLabel(cell)).second) {
-                        seastack::infra::cli::LogError("[campaign] Duplicate cell: " + CellRecordLabel(cell));
+                    // Distinct values that print alike would share a directory: stop before any cell runs.
+                    const auto [named, inserted] = labels.emplace(CellRecordLabel(cell), cell.index);
+                    if (!inserted) {
+                        const std::vector<int> first(named->second.begin(), named->second.end());
+                        seastack::infra::cli::LogError(
+                            "[campaign] Cells " + CellIndexText(first) + " and " + CellIndexText(CellIndexVector(cell)) +
+                            " would share the directory name " + CellRecordLabel(cell) +
+                            "; give axis values that differ within six significant digits");
                         return 1;
                     }
 
                     if (cfg.filters_enabled) {
                         double steepness = WaveSteepness(hs, tp);
                         if (steepness > cfg.steepness_max) {
-                            cell.status = CellStatus::kSkippedInvalid;
+                            cell.status = CellStatus::kExcluded;
                             std::ostringstream reason;
                             reason << std::fixed << std::setprecision(4)
                                    << "steepness " << steepness << " > " << cfg.steepness_max;
@@ -892,7 +1104,7 @@ int RunCampaign(const std::string& campaign_yaml_path,
 
     int n_total   = static_cast<int>(cells.size());
     int n_skipped = static_cast<int>(std::count_if(cells.begin(), cells.end(),
-        [](const CellRecord& c){ return c.status == CellStatus::kSkippedInvalid; }));
+        [](const CellRecord& c){ return c.status == CellStatus::kExcluded; }));
     int n_runnable = n_total - n_skipped;
 
     seastack::infra::cli::LogInfo("[campaign] Cells: " + std::to_string(n_total) +
@@ -906,6 +1118,37 @@ int RunCampaign(const std::string& campaign_yaml_path,
     if (ec || !lock.acquired()) {
         seastack::infra::cli::LogError("[campaign] Cannot reserve output directory for writing: " + cfg.output_directory);
         return 1;
+    }
+    // A summary from an earlier campaign in this directory would describe
+    // other results; it is removed before any cell runs.
+    for (const char* name : {"power_matrix_summary.h5", "power_matrix_summary.csv",
+                             "power_matrix_summary.csv.partial"}) {
+        const fs::path stale = fs::path(cfg.output_directory) / name;
+        if (fs::exists(stale)) {
+            fs::remove(stale, ec);
+            if (ec) {
+                seastack::infra::cli::LogError("[campaign] Cannot remove the earlier summary " + stale.string());
+                return 1;
+            }
+            seastack::infra::cli::LogInfo("[campaign] Removed the earlier summary " + stale.filename().string());
+        }
+    }
+    // Likewise each of this campaign's cell directories: a cell that now fails
+    // or is excluded must not keep results from an earlier run.
+    int removed_cells = 0;
+    for (const auto& cell : cells) {
+        const fs::path directory = fs::path(cfg.output_directory) / CellRecordLabel(cell);
+        if (!fs::exists(directory)) continue;
+        fs::remove_all(directory, ec);
+        if (ec) {
+            seastack::infra::cli::LogError("[campaign] Cannot remove the earlier cell directory " + directory.string());
+            return 1;
+        }
+        ++removed_cells;
+    }
+    if (removed_cells > 0) {
+        seastack::infra::cli::LogInfo("[campaign] Removed " + std::to_string(removed_cells) +
+                                      " earlier directories of this campaign's cells");
     }
     {
         fs::path out_abs = fs::absolute(cfg.output_directory);
@@ -924,6 +1167,8 @@ int RunCampaign(const std::string& campaign_yaml_path,
         SingleRunConfig run;
         run.model_file = cfg.model_file;
         run.simulation_file = cfg.simulation_file;
+        run.setup_file = cfg.setup_path;  // embedded in each cell's results, as for a single run
+        run.cell_index = CellIndexVector(cell);
         run.hydro_yaml_path = cfg.hydro_file;
         run.hydro_yaml_text = hydro_template_text;
         run.hydro_source = cfg.hydro_file;
@@ -944,12 +1189,18 @@ int RunCampaign(const std::string& campaign_yaml_path,
         return run;
     };
 
+    // Serial and parallel results pass this one check of the cell's identity.
     auto ApplyResult = [](CellRecord& cell, const SingleRunResult& result) {
         cell.exit_code   = result.exit_code;
         cell.wall_time_s = result.wall_time_s;
         cell.pto_total_time_s.clear();
         cell.pto_total_power_W.clear();
-        if (result.exit_code == 0 && !result.diverged) {
+        const bool same_cell = result.cell_index == CellIndexVector(cell);
+        if (result.exit_code == 0 && !result.diverged && !same_cell) {
+            cell.status = CellStatus::kFailed;
+            cell.skip_reason = "result is for cell " + CellIndexText(result.cell_index) + ", not " +
+                               CellIndexText(CellIndexVector(cell));
+        } else if (result.exit_code == 0 && !result.diverged) {
             cell.status = CellStatus::kOk;
             cell.mean_absorbed_power_W   = result.total_mean_power_W;
             cell.total_absorbed_energy_J = result.total_energy_J;
@@ -981,7 +1232,7 @@ int RunCampaign(const std::string& campaign_yaml_path,
         // ---- Serial (in-process) execution ----
         int run_index = 0;
         for (auto& cell : cells) {
-            if (cell.status == CellStatus::kSkippedInvalid) continue;
+            if (cell.status == CellStatus::kExcluded) continue;
 
             run_index++;
             std::string label = CellRecordLabel(cell);
@@ -1033,7 +1284,7 @@ int RunCampaign(const std::string& campaign_yaml_path,
         // Build list of runnable cell indices
         std::vector<size_t> runnable_indices;
         for (size_t i = 0; i < cells.size(); ++i) {
-            if (cells[i].status != CellStatus::kSkippedInvalid) {
+            if (cells[i].status != CellStatus::kExcluded) {
                 runnable_indices.push_back(i);
             }
         }
@@ -1045,7 +1296,8 @@ int RunCampaign(const std::string& campaign_yaml_path,
                 const auto path = (cells_dir / ("cell_" + std::to_string(idx) + ".yaml")).string();
                 WriteCellConfigYAML(path, make_config(cell), cell.hs, cell.tp, cell.heading_deg, cell.seed);
                 const int code = RunCellProcess(exe_path, path, subprocess_quiet, debug_mode);
-                auto result = ReadCellResultYAML(path + ".result.yaml", CellRecordLabel(cell));
+                // Identity is checked by position in ApplyResult, not by label.
+                auto result = ReadCellResultYAML(path + ".result.yaml");
                 if (code != result.exit_code) throw std::runtime_error("Child exit and result code disagree");
                 const bool missing_capture = cfg.summary_timeseries && (result.pto_total_time_s.empty() ||
                     result.pto_total_time_s.size() != result.pto_total_power_W.size());
@@ -1098,60 +1350,85 @@ int RunCampaign(const std::string& campaign_yaml_path,
 
     }
 
-    // 7. Compute AEP if scatter data present
-    double aep_wh = 0.0;
-    bool scatter_requested = !cfg.scatter_file.empty();
-    int scatter_matched_cells = 0;
-    int scatter_total_ok_cells = 0;
-    bool aep_complete = false;
-    if (scatter_requested && fs::exists(cfg.scatter_file)) {
+    // 7. Compute AEP if scatter data present: only when every scatter row with
+    // positive probability is matched by exactly one ok cell.
+    AepCoverage aep;
+    aep.requested = !cfg.scatter_file.empty();
+    aep.ok_cells = static_cast<int>(std::count_if(cells.begin(), cells.end(),
+        [](const CellRecord& c) { return c.status == CellStatus::kOk; }));
+    if (aep.requested && !fs::exists(cfg.scatter_file)) {
+        aep.reason = "scatter file not found: " + cfg.scatter_file;
+        seastack::infra::cli::LogWarning("[campaign] Scatter file not found: " + cfg.scatter_file);
+    } else if (aep.requested) {
         auto scatter_entries = LoadScatterCSV(cfg.scatter_file,
                                               cfg.scatter_hs_column,
                                               cfg.scatter_tp_column,
                                               cfg.scatter_weight_column);
-        if (!scatter_entries.empty()) {
+        if (scatter_entries.empty()) {
+            aep.reason = "scatter file could not be parsed: " + cfg.scatter_file;
+            seastack::infra::cli::LogWarning("[campaign] Scatter file could not be parsed: " + cfg.scatter_file);
+        } else {
             constexpr double hours_per_year = 8766.0;
             std::set<const ScatterEntry*> used;
             bool ambiguous = false;
-            bool missing_power = false;
+            std::vector<std::string> not_ok;     // positive rows whose cell is not ok
+            std::vector<std::string> repeated;   // positive rows matched by several ok cells
+            double aep_wh = 0.0;
             for (const auto& cell : cells) {
-                if (cell.status == CellStatus::kOk) scatter_total_ok_cells++;
                 const auto* row = FindScatterEntry(scatter_entries, cell.hs, cell.tp, ambiguous);
                 if (!row || row->weight == 0.0) continue;
                 if (cell.status != CellStatus::kOk) {
-                    missing_power = true;
+                    not_ok.push_back(CellRecordLabel(cell) +
+                                     (cell.status == CellStatus::kExcluded ? " (excluded)" : " (failed)"));
                     continue;
                 }
                 if (!used.insert(row).second) {
-                    ambiguous = true;
+                    repeated.push_back(CellRecordLabel(cell));
                     continue;
                 }
                 aep_wh += cell.mean_absorbed_power_W * row->weight * hours_per_year;
-                scatter_matched_cells++;
+                aep.probability_covered += row->weight;
+                aep.matched_cells++;
             }
-
-            if (scatter_matched_cells == 0) {
+            int unmatched = 0;
+            for (const auto& row : scatter_entries) {
+                if (row.weight > 0.0) {
+                    aep.probability_positive += row.weight;
+                    if (used.count(&row) == 0) ++unmatched;
+                }
+            }
+            if (aep.matched_cells == 0) {
                 seastack::infra::cli::LogError(
                     "[campaign] AEP: no scatter entries matched any OK cells — "
                     "check that scatter CSV (Hs, Tp) values align with the campaign axes.");
             }
-            aep_complete = !missing_power && !ambiguous && !used.empty() && std::isfinite(aep_wh) &&
-                std::all_of(scatter_entries.begin(), scatter_entries.end(), [&](const auto& row) {
-                    return row.weight == 0.0 || used.count(&row) != 0;
-                });
-            if (aep_complete) {
+            auto first = [](const std::vector<std::string>& list) {
+                return list.front() + (list.size() > 1 ? " and " + std::to_string(list.size() - 1) + " more" : "");
+            };
+            if (!not_ok.empty()) {
+                aep.reason = "positive-probability scatter rows match cells that are not ok: " + first(not_ok);
+            } else if (!repeated.empty() || ambiguous) {
+                aep.reason = repeated.empty() ? std::string("a cell is equidistant from two scatter rows")
+                                              : "a positive-probability scatter row matches several ok cells: " +
+                                                    first(repeated);
+            } else if (aep.probability_positive == 0.0) {
+                aep.reason = "the scatter table has no row with positive probability";
+            } else if (used.empty() || unmatched > 0) {
+                aep.reason = std::to_string(unmatched) + " positive-probability scatter row(s) match no cell";
+            } else if (!std::isfinite(aep_wh)) {
+                aep.reason = "the weighted sum is not finite";
+            }
+            aep.complete = aep.reason.empty();
+            if (aep.complete) {
+                aep.annual_energy_Wh = aep_wh;
                 seastack::infra::cli::LogInfo("[campaign] AEP = " +
                 seastack::infra::FormatNumber(aep_wh / 1000.0, 1) + " kWh/year" +
-                " (" + std::to_string(scatter_matched_cells) + "/" +
-                std::to_string(scatter_total_ok_cells) + " cells matched)");
+                " (" + std::to_string(aep.matched_cells) + "/" +
+                std::to_string(aep.ok_cells) + " cells matched)");
             } else {
-                seastack::infra::cli::LogWarning("[campaign] AEP unavailable: missing or ambiguous positive scatter-row coverage.");
+                seastack::infra::cli::LogWarning("[campaign] AEP unavailable: " + aep.reason);
             }
-        } else {
-            seastack::infra::cli::LogWarning("[campaign] Scatter file could not be parsed: " + cfg.scatter_file);
         }
-    } else if (scatter_requested) {
-        seastack::infra::cli::LogWarning("[campaign] Scatter file not found: " + cfg.scatter_file);
     }
 
     // 8. Write summary outputs
@@ -1161,9 +1438,10 @@ int RunCampaign(const std::string& campaign_yaml_path,
 #ifdef SEASTACK_HAVE_HYDRO_IO
     std::string h5_path = (fs::path(cfg.output_directory) / "power_matrix_summary.h5").string();
     try {
-        WriteSummaryHDF5(h5_path, cells, cfg, campaign_yaml_path, aep_wh,
-                         aep_complete,
-                         scatter_matched_cells, scatter_total_ok_cells);
+        // /meta@file_complete is written last; any earlier summary was removed
+        // before the cells ran, so a file without the marker is this
+        // campaign's partial write.
+        WriteSummaryHDF5(h5_path, cells, cfg, campaign_yaml_path, aep);
         seastack::infra::cli::LogSuccess("[campaign] Summary HDF5: " + h5_path);
     } catch (const H5::Exception& e) {
         summary_ok = false;
@@ -1184,7 +1462,9 @@ int RunCampaign(const std::string& campaign_yaml_path,
 
     if (cfg.csv_output) {
         std::string csv_path = (fs::path(cfg.output_directory) / "power_matrix_summary.csv").string();
-        if (WriteSummaryCSV(csv_path, cells)) {
+        std::error_code rename_error;
+        if (WriteSummaryCSV(csv_path + ".partial", cells) &&
+            (fs::rename(csv_path + ".partial", csv_path, rename_error), !rename_error)) {
             seastack::infra::cli::LogSuccess("[campaign] Summary CSV:  " + csv_path);
         } else {
             summary_ok = false;
@@ -1205,8 +1485,8 @@ int RunCampaign(const std::string& campaign_yaml_path,
     if (n_failed > 0) {
         summary_lines.push_back(seastack::infra::cli::CreateAlignedLine("❌", "Failed", std::to_string(n_failed)));
     }
-    if (aep_wh > 0.0 && aep_complete) {
-        summary_lines.push_back(seastack::infra::cli::CreateAlignedLine("⚡", "AEP", seastack::infra::FormatNumber(aep_wh / 1000.0, 1) + " kWh/year"));
+    if (aep.complete && aep.annual_energy_Wh > 0.0) {
+        summary_lines.push_back(seastack::infra::cli::CreateAlignedLine("⚡", "AEP", seastack::infra::FormatNumber(aep.annual_energy_Wh / 1000.0, 1) + " kWh/year"));
     }
     seastack::infra::cli::ShowSectionBox("Power Matrix Results", summary_lines);
 

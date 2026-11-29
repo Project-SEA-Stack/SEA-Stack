@@ -14,6 +14,7 @@
 #include <seastack/version.h>
 #include "misc_options.h"
 #include <seastack/infra/logging.h>
+#include <cstdlib>
 #include <string>
 #include <filesystem>
 #include <iostream>
@@ -307,6 +308,11 @@ int main(int argc, char* argv[]) {
         try {
             auto cell_cfg = seastack::app::ReadCellConfigYAML(args.run_cell_file);
             auto result = seastack::app::RunSingleCase(cell_cfg);
+            // Tests only: report a different cell position, so that the
+            // campaign's identity check can be shown to reject the result.
+            if (std::getenv("SEASTACK_TEST_WRONG_CELL_INDEX") && !result.cell_index.empty()) {
+                result.cell_index.front() += 1;
+            }
             std::string result_path = args.run_cell_file + ".result.yaml";
             seastack::app::WriteCellResultYAML(result_path, result, cell_cfg.cell_label);
             seastack::infra::Shutdown();
