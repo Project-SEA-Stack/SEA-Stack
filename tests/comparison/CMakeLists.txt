@@ -92,6 +92,8 @@ function(build_comparison_test TEST_GROUP TEST_NAME)
            COST 5
        )
    endif()
+   # The report test runs after every case's verdict is written (see below).
+   set_property(GLOBAL APPEND PROPERTY SEASTACK_COMPARISON_VERDICT_TESTS "${TEST_CTEST_CMP}")
 
 endfunction()
 
@@ -181,5 +183,10 @@ else()
         ENVIRONMENT "PATH=${Python3_ROOT_DIR};SEASTACK_BUILD_DIR=${CMAKE_BINARY_DIR}"
     )
 endif()
+
+# The report reads every case's verdict, so in a parallel ctest run it must not
+# start before the comparison steps have finished (as the verification report).
+get_property(_comparison_verdict_tests GLOBAL PROPERTY SEASTACK_COMPARISON_VERDICT_TESTS)
+set_tests_properties(comparison_report_generation PROPERTIES DEPENDS "${_comparison_verdict_tests}")
 
 seastack_set_suite_timeout(1200)
