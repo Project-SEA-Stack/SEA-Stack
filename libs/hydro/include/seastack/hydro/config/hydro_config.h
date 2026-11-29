@@ -97,7 +97,7 @@ struct WavePartitionSettings {
  */
 struct WaveDiscretizationSettings {
     int n_omega = 0;  ///< Number of frequency bins (0 = use kDefaultWaveSpectralNOmega)
-    int n_theta = 0;  ///< Number of directional bins (0 or 1 = long-crested)
+    int n_theta = 0;  ///< Number of directional bins; cos2s needs enough bins (ComponentSampler checks)
 };
 
 /// Default `n_omega` for spectral irregular seas when YAML omits `waves.discretization.n_omega`

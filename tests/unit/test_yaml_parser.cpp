@@ -24,6 +24,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
@@ -49,9 +50,15 @@ static std::string WriteTempYaml(const std::string& content, const std::string& 
 }
 
 /// Best effort: on Windows another process (e.g. a virus scanner) may briefly
-/// hold a freshly written temp file open.
+/// hold a freshly written temp file open. With SEASTACK_TEST_KEEP_YAML_DIR set,
+/// each case file is first copied there, so the same inputs can be read by
+/// another parser version.
 static void CleanupFile(const std::string& path) {
     std::error_code ec;
+    if (const char* keep = std::getenv("SEASTACK_TEST_KEEP_YAML_DIR")) {
+        std::filesystem::copy_file(path, std::filesystem::path(keep) / std::filesystem::path(path).filename(),
+                                   std::filesystem::copy_options::overwrite_existing, ec);
+    }
     std::filesystem::remove(path, ec);
 }
 
@@ -725,6 +732,14 @@ hydrodynamics:
     Check(std::abs(data.waves.period_values[1] - 7.0) < kTol && std::abs(data.waves.period_values[3] - 9.0) < kTol,
           "period linspace values");
 
+    // An inclusive range whose start equals its stop is one period (it crashed before).
+    path = WriteTempYaml("hydrodynamics:\n  bodies:\n    - name: body1\n  waves:\n    type: regular\n    height: 1.0\n"
+                         "    period:\n      range: { start: 8, stop: 8, step: 1, inclusive: true }\n",
+                         "period_range_single");
+    data = ReadHydroYAML(path);
+    CleanupFile(path);
+    Check(data.waves.period_values == std::vector<double>({8.0}), "inclusive range with start == stop: one period");
+
     ExpectParseError(R"(
 hydrodynamics:
   bodies:
@@ -1106,6 +1121,11 @@ static bool test_strict_unknown_keys() {
         {"period_block_key", body + "  waves:\n    type: regular\n    height: 2.0\n    period:\n      valuse: [6, 7]\n", {".yaml:9:", "'hydrodynamics.waves.period.valuse'"}},
         {"period_linspace_key", body + "  waves:\n    type: regular\n    height: 2.0\n    period:\n      linspace: { start: 6, stop: 9, nmu: 4 }\n", {".yaml:9:", "'hydrodynamics.waves.period.linspace.nmu'"}},
         {"period_range_key", body + "  waves:\n    type: regular\n    height: 2.0\n    period:\n      range: { start: 6, stop: 9, stpe: 1 }\n", {".yaml:9:", "'hydrodynamics.waves.period.range.stpe'"}},
+        // Finite ranges that cannot finish: the step is lost in rounding, or too many periods.
+        {"period_range_no_progress", body + "  waves:\n    type: regular\n    height: 2.0\n    period:\n      range: { start: 1e17, stop: 1.0000000000000002e17, step: 1 }\n", {"range step does not advance"}},
+        {"period_range_endpoint_over_limit", body + "  waves:\n    type: regular\n    height: 2.0\n    period:\n      range: { start: 6, stop: 100006, step: 1, inclusive: true }\n", {".yaml:", "more than 100000 periods"}},
+        {"period_range_too_many", body + "  waves:\n    type: regular\n    height: 2.0\n    period:\n      range: { start: 0, stop: 1000, step: 1e-9 }\n", {"more than 100000 periods"}},
+        {"period_linspace_too_many", body + "  waves:\n    type: regular\n    height: 2.0\n    period:\n      linspace: { start: 1, stop: 2, num: 200000 }\n", {"exceeds 100000 periods"}},
         // Other sections
         {"excitation_key", StrictYaml("", "  excitation:\n    truncation_tim: 20\n"), {".yaml:10:", "'hydrodynamics.excitation.truncation_tim'"}},
         {"radiation_key", StrictYaml("", "  radiation:\n    metod: state_space\n"), {".yaml:10:", "'hydrodynamics.radiation.metod'"}},
@@ -1133,11 +1153,11 @@ static bool test_strict_unknown_keys() {
          {".yaml:11:", "hydrodynamics.radiation_method repeats the radiation method already set by hydrodynamics.radiation.method on line 10"}},
         // Values: the whole token must be a number, integer or boolean (read
         // before as a leading part or as the default)
-        {"value_decimal_comma", body + "  waves:\n    type: regular\n    height: 2,5\n", {".yaml:7:", "\"height: 2,5\"", "the value \"2,5\" is not a number"}},
-        {"value_unit_suffix", StrictYaml("    direction: 30 deg\n"), {".yaml:9:", "\"30 deg\" is not a number"}},
-        {"value_text", StrictYaml("", "  divergence:\n    max_position: large\n"), {".yaml:10:", "\"large\" is not a number"}},
-        {"value_partition_first", StrictYaml("    partitions:\n      - hs: 1.5m\n"), {".yaml:10:", "\"1.5m\" is not a number"}},
-        {"value_partition_key", StrictYaml("    partitions:\n      - spectrum: jonswap\n        tp: 9..0\n"), {".yaml:11:", "\"9..0\" is not a number"}},
+        {"value_decimal_comma", body + "  waves:\n    type: regular\n    height: 2,5\n", {".yaml:7:", "\"height: 2,5\"", "the value \"2,5\" is not a finite number"}},
+        {"value_unit_suffix", StrictYaml("    direction: 30 deg\n"), {".yaml:9:", "\"30 deg\" is not a finite number"}},
+        {"value_text", StrictYaml("", "  divergence:\n    max_position: large\n"), {".yaml:10:", "\"large\" is not a finite number"}},
+        {"value_partition_first", StrictYaml("    partitions:\n      - hs: 1.5m\n"), {".yaml:10:", "\"1.5m\" is not a finite number"}},
+        {"value_partition_key", StrictYaml("    partitions:\n      - spectrum: jonswap\n        tp: 9..0\n"), {".yaml:11:", "\"9..0\" is not a finite number"}},
         {"value_linspace", body + "  waves:\n    type: regular\n    height: 2.0\n    period:\n      linspace: { start: 6, stop: 9, num: 4.5 }\n", {".yaml:9:", "\"4.5\" is not an integer"}},
         {"value_seed_fraction", StrictYaml("    seed: 4.2\n"), {".yaml:9:", "\"4.2\" is not an integer"}},
         {"value_seed_text", StrictYaml("    seed: random\n"), {".yaml:9:", "\"random\" is not an integer"}},
@@ -1315,6 +1335,214 @@ static bool test_strict_valid_forms() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Test 11d: Configuration contract (v1.2.0). H1: every number is one complete,
+// finite token. H2: every significant line is read by one handler or rejected.
+// H3: semantic rules that hold however the settings were produced.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// A valid regular-wave file without a period, which the caller supplies.
+static std::string StrictYamlNoPeriod(const std::string& waves) {
+    return "hydrodynamics:\n"
+           "  bodies:\n"
+           "    - name: body1\n"
+           "      h5_file: wec.h5\n"
+           "  waves:\n"
+           "    type: regular\n"
+           "    height: 2.0\n" +
+           waves;
+}
+
+/// A valid irregular sea with every numeric form; "@" marks where the
+/// value under test goes.
+static std::string ContractYaml(const std::string& waves_line, const std::string& tail = "") {
+    return "hydrodynamics:\n"
+           "  bodies:\n"
+           "    - name: body1\n"
+           "      h5_file: wec.h5\n"
+           "  waves:\n"
+           "    type: irregular\n"
+           "    height: 2.0\n"
+           "    period: 8.0\n" +
+           waves_line + tail;
+}
+
+static bool test_contract_numbers() {
+    // One placement per section and per inline form.
+    const std::vector<std::pair<const char*, std::string>> places = {
+        {"waves_height", "hydrodynamics:\n  bodies:\n    - name: body1\n      h5_file: wec.h5\n  waves:\n"
+                         "    type: regular\n    height: @\n    period: 8.0\n"},
+        {"waves_ramp_duration", ContractYaml("    ramp_duration: @\n")},
+        {"waves_seed", ContractYaml("    seed: @\n")},
+        {"spreading_s", ContractYaml("    spreading:\n      type: cos2s\n      s: @\n")},
+        {"discretization_n_omega", ContractYaml("    discretization:\n      n_omega: @\n")},
+        {"partition_first_line", ContractYaml("    partitions:\n      - hs: @\n        tp: 8.0\n")},
+        {"partition_key", ContractYaml("    partitions:\n      - spectrum: jonswap\n        tp: @\n")},
+        {"partition_spreading",
+         ContractYaml("    partitions:\n      - spectrum: jonswap\n        spreading:\n          s: @\n")},
+        {"period_inline_values", "hydrodynamics:\n  bodies:\n    - name: body1\n      h5_file: wec.h5\n  waves:\n"
+                                 "    type: regular\n    height: 2.0\n    period: {values: [6, @]}\n"},
+        {"period_list", "hydrodynamics:\n  bodies:\n    - name: body1\n      h5_file: wec.h5\n  waves:\n"
+                        "    type: regular\n    height: 2.0\n    period: [6, @]\n"},
+        {"period_block_values", "hydrodynamics:\n  bodies:\n    - name: body1\n      h5_file: wec.h5\n  waves:\n"
+                                "    type: regular\n    height: 2.0\n    period:\n      values: [6, @]\n"},
+        {"period_linspace", "hydrodynamics:\n  bodies:\n    - name: body1\n      h5_file: wec.h5\n  waves:\n"
+                            "    type: regular\n    height: 2.0\n    period:\n      linspace: { start: 6, stop: @, num: 4 }\n"},
+        {"period_range", "hydrodynamics:\n  bodies:\n    - name: body1\n      h5_file: wec.h5\n  waves:\n"
+                         "    type: regular\n    height: 2.0\n    period:\n      range: { start: 0, stop: @, step: 1 }\n"},
+        {"body_damping", "hydrodynamics:\n  bodies:\n    - name: body1\n      h5_file: wec.h5\n"
+                         "      linear_damping: [0, 0, @, 0, 0, 0]\n"},
+        {"excitation_truncation", ContractYaml("", "  excitation:\n    truncation_time: @\n")},
+        {"radiation_truncation", ContractYaml("", "  radiation:\n    truncation_time: @\n")},
+        {"radiation_frequency_tolerance", ContractYaml("", "  radiation:\n    frequency_tolerance: @\n")},
+        {"smoothing_window", ContractYaml("", "  radiation:\n    smoothing:\n      window_length: @\n")},
+        {"taper_start", ContractYaml("", "  radiation:\n    taper:\n      start_percent: @\n")},
+        {"state_space_order", ContractYaml("", "  radiation:\n    state_space:\n      max_order: @\n")},
+        {"state_space_r2", ContractYaml("", "  radiation:\n    state_space:\n      r2_threshold: @\n")},
+        {"moordyn_radius", ContractYaml("", "  moordyn:\n    visualization_line_radius: @\n")},
+        {"divergence_max_force", ContractYaml("", "  divergence:\n    max_force: @\n")},
+    };
+    int cases = 0;
+    for (const auto& [name, yaml] : places) {
+        for (const std::string bad : {"inf", "-inf", "nan", "0x10", ".inf", "1e999", "1e-400"}) {
+            std::string text = yaml;
+            text.replace(text.find('@'), 1, bad);
+            const std::string message =
+                ExpectParseError(text, std::string("contract_number_") + name + "_" + std::to_string(cases), {});
+            Check(message.find(".yaml:") != std::string::npos && message.find(bad) != std::string::npos,
+                  std::string(name) + " " + bad + ": message \"" + message + "\" lacks the location or the value");
+            Check(message.find("finite number") != std::string::npos || message.find("integer") != std::string::npos,
+                  std::string(name) + " " + bad + ": message \"" + message + "\"");
+            ++cases;
+        }
+    }
+    std::cout << "  PASSED: test_contract_numbers (" << cases << " rejected values)\n";
+    return true;
+}
+
+static bool test_contract_structure() {
+    const std::string body_with_hydrostatics = "hydrodynamics:\n  bodies:\n    - name: body1\n      h5_file: wec.h5\n"
+                                               "      hydrostatics:\n        model: linear\n";
+    struct Case {
+        const char* name;
+        std::string yaml;
+        std::vector<std::string> expected;
+    };
+    std::vector<Case> cases = {
+        // The reproduced dropped key, and the same misplaced line under every section.
+        {"dropped_radiation_key", body_with_hydrostatics + "  radiation:\n        metod: state_space\n", {".yaml:8:", "metod"}},
+        {"dropped_excitation_key", body_with_hydrostatics + "  excitation:\n        metod: irf\n", {".yaml:8:", "metod"}},
+        {"dropped_waves_key", body_with_hydrostatics + "  waves:\n    type: still\n        metod: x\n", {".yaml:9:", "metod"}},
+        {"dropped_moordyn_key", body_with_hydrostatics + "  moordyn:\n        metod: x\n", {".yaml:8:", "metod"}},
+        {"dropped_divergence_key", body_with_hydrostatics + "  divergence:\n        metod: x\n", {".yaml:8:", "metod"}},
+        {"moordyn_deep_key", StrictYaml("", "  moordyn:\n      enabled: true\n"), {".yaml:10:", "enabled"}},
+        {"divergence_deep_key", StrictYaml("", "  divergence:\n      max_force: 1e9\n"), {".yaml:10:", "max_force"}},
+        // Inline forms: exact keys, entries with a colon, terminated lists.
+        {"period_not_values", StrictYamlNoPeriod("    period: {not_values: [8, 9]}\n"), {".yaml:8:", "{values: [a, b, ...]}"}},
+        {"period_values_token", StrictYamlNoPeriod("    period: {values: [6, x, 8]}\n"), {".yaml:8:", "\"x\""}},
+        {"period_values_unterminated", StrictYamlNoPeriod("    period: {values: [6, 8}\n"), {".yaml:8:"}},
+        {"linspace_token_without_colon", StrictYamlNoPeriod("    period:\n      linspace: { start: 6, stop: 9, 4 }\n"), {".yaml:9:", "not 'key: value'"}},
+        // The line of the period: block (8), not the last line of the file.
+        {"period_block_empty_line", StrictYamlNoPeriod("    period:\n  moordyn:\n    enabled: false\n"), {".yaml:8:", "invalid or empty specification"}},
+        // The line of the values: list (10), not the line after it.
+        {"period_block_values_after_range_line",
+         StrictYamlNoPeriod("    period:\n      range: { start: 6, stop: 8, step: 1 }\n      values:\n        - 6\n        - 7\n"),
+         {".yaml:10:", "multiple forms"}},
+        {"moordyn_bodies_unterminated", StrictYaml("", "  moordyn:\n    bodies: [body1, body2\n"), {".yaml:10:", "unterminated"}},
+        {"moordyn_bodies_empty_entry", StrictYaml("", "  moordyn:\n    bodies: [body1, , body2]\n"), {".yaml:10:", "entry 2 is empty"}},
+    };
+    // A sub-block key placed under each scalar radiation key.
+    for (const std::string scalar : {"method: rirf_convolution", "truncation_time: 0", "frequency_tolerance: 0.01",
+                                     "smoothing: sg"}) {
+        for (const auto& [block, key] : std::vector<std::pair<std::string, std::string>>{
+                 {"smoothing", "window_length: 9"}, {"taper", "start_percent: 0.5"},
+                 {"diagnostics", "export_csv: true"}, {"state_space", "max_order: 6"}}) {
+            const std::string yaml = StrictYaml("", "  radiation:\n    " + block + ":\n      " +
+                                                        key.substr(0, key.find(':')) + ": " +
+                                                        key.substr(key.find(':') + 2) + "\n    " + scalar +
+                                                        "\n      " + key + "\n");
+            cases.push_back({"subblock_under_scalar", yaml, {".yaml:13:"}});
+        }
+    }
+    for (const auto& c : cases) {
+        const std::string message = ExpectParseError(c.yaml, std::string("contract_structure_") + c.name, {});
+        for (const auto& s : c.expected) {
+            Check(message.find(s) != std::string::npos,
+                  std::string(c.name) + ": error message \"" + message + "\" does not contain \"" + s + "\"");
+        }
+    }
+
+    // Positive controls: the same forms written correctly.
+    auto parse = [](const std::string& yaml, const std::string& suffix) {
+        auto path = WriteTempYaml(yaml, suffix);
+        auto data = ReadHydroYAML(path);
+        CleanupFile(path);
+        return data;
+    };
+    auto data = parse(body_with_hydrostatics + "  radiation:\n    method: state_space\n    smoothing:\n"
+                      "      type: none\n    frequency_tolerance: 0.02\n    taper:\n      start_percent: 0.8\n"
+                      "  moordyn:\n    enabled: false\n    bodies: [body1]\n  divergence:\n    max_force: 1e9\n",
+                      "contract_structure_valid");
+    Check(data.radiation_method == "state_space" && data.radiation_kernel_processing.smoothing_type == "none",
+          "radiation keys after a body hydrostatics block");
+    Check(std::abs(data.radiation_frequency_tolerance - 0.02) < kTol &&
+              std::abs(data.radiation_kernel_processing.taper_start_fraction - 0.8) < kTol,
+          "radiation scalar key between sub-blocks");
+    Check(data.moordyn_body_names == std::vector<std::string>{"body1"}, "moordyn.bodies inline list");
+    data = parse(StrictYamlNoPeriod("    period: {values: [6, 7.5]}\n"), "contract_structure_period_values");
+    Check(data.waves.period_values == std::vector<double>{6.0, 7.5}, "period inline values");
+    std::cout << "  PASSED: test_contract_structure (" << cases.size() << " rejected inputs)\n";
+    return true;
+}
+
+static bool test_contract_semantics() {
+    struct Case {
+        const char* name;
+        std::string yaml;
+        std::vector<std::string> expected;
+    };
+    const std::vector<Case> cases = {
+        {"moordyn_enabled_without_file", StrictYaml("", "  moordyn:\n    enabled: true\n"), {".yaml:10: ", "moordyn.input_file names no file (not set)"}},
+        {"moordyn_enabled_empty_file", StrictYaml("", "  moordyn:\n    enabled: true\n    input_file:\n"), {".yaml:10: ", "moordyn.input_file names no file"}},
+        {"radiation_method_unknown", StrictYaml("", "  radiation:\n    method: rirf\n"), {"radiation.method 'rirf' is not supported"}},
+        {"excitation_method_unknown", StrictYaml("", "  excitation:\n    method: frequency\n"), {"excitation.method 'frequency' is not supported"}},
+        {"smoothing_type_unknown", StrictYaml("", "  radiation:\n    smoothing:\n      type: savgol\n"), {"smoothing.type 'savgol' is not supported"}},
+        {"smoothing_scalar_unknown", StrictYaml("", "  radiation:\n    smoothing: None\n"), {"smoothing.type 'None' is not supported"}},
+    };
+    for (const auto& c : cases) {
+        const std::string message = ExpectParseError(c.yaml, std::string("contract_semantics_") + c.name, {});
+        for (const auto& s : c.expected) {
+            Check(message.find(s) != std::string::npos,
+                  std::string(c.name) + ": error message \"" + message + "\" does not contain \"" + s + "\"");
+        }
+    }
+    // Recognised names in every accepted spelling.
+    for (const std::string m : {"auto", "IRF", "irf_convolution", "frequency_domain", "fd", " Frequency_Domain "}) {
+        auto path = WriteTempYaml(StrictYaml("", "  excitation:\n    method: " + m + "\n"), "contract_semantics_exc");
+        ReadHydroYAML(path);
+        CleanupFile(path);
+    }
+    for (const std::string m : {"rirf_convolution", "state_space", "CONSTANT_COEFFICIENTS"}) {
+        auto path = WriteTempYaml(StrictYaml("", "  radiation:\n    method: " + m + "\n"), "contract_semantics_rad");
+        ReadHydroYAML(path);
+        CleanupFile(path);
+    }
+    // Settings changed after parsing (a campaign cell) are checked again.
+    YAMLHydroData data;
+    data.waves.height = std::nan("");
+    bool threw = false;
+    try {
+        ValidateHydroConfig(data);
+    } catch (const std::invalid_argument& e) {
+        threw = std::string(e.what()).find("waves.height is not finite") != std::string::npos;
+    }
+    Check(threw, "ValidateHydroConfig rejects a non-finite height set after parsing");
+    data = YAMLHydroData();
+    ValidateHydroConfig(data);  // defaults are valid
+    std::cout << "  PASSED: test_contract_semantics (" << cases.size() << " rejected inputs)\n";
+    return true;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Test 12: Every shipped hydro YAML still parses
 // ─────────────────────────────────────────────────────────────────────────────
 static bool test_parse_all_shipped_yamls() {
@@ -1385,6 +1613,9 @@ int main() {
     run(test_v111_setting_validation, "test_v111_setting_validation");
     run(test_strict_unknown_keys,   "test_strict_unknown_keys");
     run(test_strict_valid_forms,    "test_strict_valid_forms");
+    run(test_contract_numbers,      "test_contract_numbers");
+    run(test_contract_structure,    "test_contract_structure");
+    run(test_contract_semantics,    "test_contract_semantics");
     run(test_parse_all_shipped_yamls, "test_parse_all_shipped_yamls");
 
     std::cout << "\nResults: " << passed << " passed, " << failed << " failed.\n";

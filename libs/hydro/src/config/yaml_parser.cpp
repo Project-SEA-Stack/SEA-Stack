@@ -7,6 +7,7 @@
 #include <seastack/hydro/config/yaml_parser.h>
 #include <seastack/infra/logging.h>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <fstream>
 #include <limits>
@@ -39,6 +40,58 @@ std::string StripMatchingQuotes(const std::string& s) {
     return s;
 }
 
+/**
+ * @brief The numeric rule of the hydro reader: one complete, finite number.
+ *
+ * Every numeric value read from a hydro file goes through this function. A real
+ * value is a YAML 1.2 core-schema decimal: an optional sign, digits with an
+ * optional fraction, and an optional exponent ("2", "-0.5", ".5", "8.", "1e-3").
+ * With `integer`, only an optional sign and digits, within the range of int.
+ * Anything else is rejected, including "2,5", "8 s", hexadecimal, "inf", "nan"
+ * and ".inf", so no setting can silently become a partial, default or
+ * non-finite value.
+ *
+ * @param token   Text to read, already trimmed
+ * @param integer Accept integers only
+ * @param value   Set to the number on success
+ * @return false if `token` is not such a number
+ */
+bool ParseNumberToken(const std::string& token, bool integer, double& value) {
+    const size_t n = token.size();
+    size_t i = 0;
+    auto digits = [&]() {
+        const size_t start = i;
+        while (i < n && token[i] >= '0' && token[i] <= '9') ++i;
+        return i - start;
+    };
+    if (i < n && (token[i] == '+' || token[i] == '-')) ++i;
+    const size_t whole = digits();
+    size_t fraction = 0;
+    if (!integer && i < n && token[i] == '.') {
+        ++i;
+        fraction = digits();
+    }
+    if (whole + fraction == 0) return false;
+    if (!integer && i < n && (token[i] == 'e' || token[i] == 'E')) {
+        ++i;
+        if (i < n && (token[i] == '+' || token[i] == '-')) ++i;
+        if (digits() == 0) return false;
+    }
+    if (i != n) return false;
+    char* end = nullptr;
+    value = std::strtod(token.c_str(), &end);
+    if (end != token.c_str() + n || !std::isfinite(value)) return false;  // overflow gives HUGE_VAL
+    if (value == 0.0) {
+        // Underflow: a nonzero mantissa (e.g. "1e-400") must not become 0.
+        const size_t mantissa_end = token.find_first_of("eE");
+        if (token.substr(0, mantissa_end).find_first_of("123456789") != std::string::npos) return false;
+    }
+    if (integer && (value < std::numeric_limits<int>::min() || value > std::numeric_limits<int>::max())) {
+        return false;
+    }
+    return true;
+}
+
 /// "<file>:<line>: " prefix for error and warning messages.
 std::string Location(const std::string& file, int line) {
     return file + ":" + std::to_string(line) + ": ";
@@ -64,6 +117,9 @@ constexpr const char* kWavesKeys =
     "eta_file (eta_file_path), method, ramp_type, ramp_duration, frequency_min, frequency_max, nfrequencies, "
     "spreading, discretization, partitions";
 constexpr const char* kPeriodKeys = "values, linspace, range";
+/// Largest number of wave periods a `linspace` or `range` may generate (each
+/// period is a separate regular-wave condition).
+constexpr std::size_t kMaxPeriodValues = 100000;
 constexpr const char* kLinspaceKeys = "start, stop, num";
 constexpr const char* kRangeKeys = "start, stop, step, inclusive";
 constexpr const char* kSpreadingKeys = "type, s";
@@ -109,7 +165,7 @@ std::string SequenceItemValue(const std::string& trimmed) {
 }
 
 /**
- * @brief Parse a finite double; throw if the whole token is not a number.
+ * @brief Parse a finite double; throw if the whole token is not one (ParseNumberToken).
  *
  * @param token Text to parse (surrounding whitespace and quotes allowed)
  * @param what  Message prefix naming the entry, e.g. "file:12: body 'b': linear_damping entry 3"
@@ -119,14 +175,8 @@ double ParseStrictDouble(const std::string& token, const std::string& what) {
     if (t.empty()) {
         throw std::runtime_error(what + " is empty");
     }
-    size_t pos = 0;
     double v = 0.0;
-    try {
-        v = std::stod(t, &pos);
-    } catch (const std::exception&) {
-        pos = 0;
-    }
-    if (pos == 0 || pos != t.size() || !std::isfinite(v)) {
+    if (!ParseNumberToken(t, false, v)) {
         throw std::runtime_error(what + " (\"" + t + "\") is not a finite number");
     }
     return v;
@@ -308,6 +358,23 @@ std::string ResolvePath(const std::string& path, const std::string& yaml_file_pa
 
 namespace seastack::hydro {
 
+namespace {
+
+/// The MoorDyn input rule, used by ReadHydroYAML (which adds the line of
+/// `enabled`) and ValidateHydroConfig: a requested mooring needs its MoorDyn
+/// input, and an empty input_file names the hydro file's directory, not a file.
+/// Returns the problem, or an empty string.
+std::string MoorDynInputProblem(const YAMLHydroData& data) {
+    if (!data.moordyn_enabled ||
+        (!data.moordyn_input_file.empty() && !std::filesystem::is_directory(data.moordyn_input_file))) {
+        return {};
+    }
+    return "hydrodynamics.moordyn.enabled is true but moordyn.input_file names no file (" +
+           (data.moordyn_input_file.empty() ? std::string("not set") : "'" + data.moordyn_input_file + "'") + ")";
+}
+
+}  // namespace
+
 YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
     YAMLHydroData data;
     
@@ -346,9 +413,11 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
     bool in_period_block = false;
     int period_block_indent = 0;
     bool period_block_seen = false;
+    int period_block_line = 0;  // line of the `period:` block key, for its messages
     bool period_form_values = false;
     bool period_form_linspace = false;
     bool period_form_range = false;
+    int moordyn_enabled_line = 0;  // where moordyn.enabled was set, for the file check below
 
     // Wave sub-section tracking for spreading/discretization/partitions
     bool in_waves_spreading = false;
@@ -363,31 +432,44 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
     double waves_amplitude = 0.0;
     bool period_set_by_synonym = false; // scalar period given via t/p/tp
 
-    auto parse_inline_brace_kv = [](const std::string& v) -> std::vector<std::pair<std::string, std::string>> {
-        // Expect something like: { start: 6.0, stop: 9.0, num: 4 }
+    // An inline mapping "{ key: value, ... }" filling the whole value. Commas
+    // inside [...] belong to the value. Every entry must be "key: value"; the
+    // caller matches the keys exactly.
+    auto parse_inline_brace_kv = [&](const std::string& raw) -> std::vector<std::pair<std::string, std::string>> {
+        const std::string where = Location(hydro_file_path, line_number);
+        const std::string v = Trim(raw);
+        if (v.size() < 2 || v.front() != '{' || v.back() != '}') {
+            throw std::runtime_error(where + "expected an inline mapping { key: value, ... }; got \"" + raw + "\"");
+        }
         std::vector<std::pair<std::string, std::string>> out;
-        size_t lb = v.find('{');
-        size_t rb = v.find('}');
-        if (lb == std::string::npos || rb == std::string::npos || rb <= lb) return out;
-        std::string inner = v.substr(lb + 1, rb - lb - 1);
-        // split on commas
-        std::stringstream ss(inner);
-        std::string token;
-        while (std::getline(ss, token, ',')) {
-            auto pos = token.find(':');
-            if (pos == std::string::npos) continue;
-            std::string k = token.substr(0, pos);
-            std::string val = token.substr(pos + 1);
-            // trim
-            k.erase(0, k.find_first_not_of(" \t"));
-            k.erase(k.find_last_not_of(" \t") + 1);
-            val.erase(0, val.find_first_not_of(" \t"));
-            val.erase(val.find_last_not_of(" \t") + 1);
-            // strip optional quotes
-            if (val.size() >= 2 && ((val.front() == '"' && val.back() == '"') || (val.front() == '\'' && val.back() == '\''))) {
-                val = val.substr(1, val.size() - 2);
+        const std::string inner = Trim(v.substr(1, v.size() - 2));
+        if (inner.empty()) return out;
+        std::vector<std::string> entries(1);
+        int depth = 0;
+        for (char c : inner) {
+            if (c == '{' || c == '}') {
+                throw std::runtime_error(where + "nested inline mappings are not supported: \"" + raw + "\"");
             }
-            out.emplace_back(k, val);
+            if (c == '[') ++depth;
+            if (c == ']') --depth;
+            if (depth < 0) break;
+            if (c == ',' && depth == 0) {
+                entries.emplace_back();
+            } else {
+                entries.back() += c;
+            }
+        }
+        if (depth != 0) {
+            throw std::runtime_error(where + "unbalanced [ ] in the inline mapping \"" + raw + "\"");
+        }
+        for (const auto& entry : entries) {
+            const std::string e = Trim(entry);
+            const size_t pos = e.find(':');
+            if (pos == std::string::npos || Trim(e.substr(0, pos)).empty()) {
+                throw std::runtime_error(where + "\"" + e + "\" in the inline mapping \"" + raw +
+                                         "\" is not 'key: value'");
+            }
+            out.emplace_back(Trim(e.substr(0, pos)), StripMatchingQuotes(Trim(e.substr(pos + 1))));
         }
         return out;
     };
@@ -421,6 +503,26 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
         done.on_complete(done);
     };
 
+    // Close the open section and every sub-block, completing an open body or
+    // partition. Every section header and the global-key path call this, so no
+    // state from an earlier section can admit or redirect a later line.
+    auto leave_section = [&]() {
+        if (in_body && !current_body.name.empty()) {
+            data.bodies.push_back(current_body);
+            explicit_hydrostatics_flags.push_back(body_had_hydrostatics_block);
+        }
+        if (in_waves_partition_item) {
+            data.waves.partitions.push_back(current_partition);
+            current_partition = WavePartitionSettings();
+        }
+        in_bodies = in_waves = in_body = in_body_hydrostatics = false;
+        in_excitation = in_radiation = in_moordyn = in_divergence = false;
+        in_radiation_state_space = in_radiation_smoothing = in_radiation_taper = in_radiation_diagnostics = false;
+        in_waves_spreading = in_waves_discretization = in_waves_partitions = false;
+        in_waves_partition_item = in_waves_partition_spreading = false;
+        in_period_block = false;
+    };
+
     // The radiation method may be given as radiation.method or, in older files,
     // as the global radiation_method; giving both is ambiguous.
     int radiation_method_line = 0;
@@ -438,8 +540,9 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
     };
 
     // Scalar setting values. An empty value keeps the default. Any other value
-    // must be one complete token: "2,5", "8 s" or "ture" stop with the line
-    // instead of being read as 2, 8 or the default.
+    // must be one complete token (ParseNumberToken): "2,5", "8 s", "inf" or
+    // "ture" stop with the line instead of being read as 2, 8, infinity or the
+    // default.
     auto value_error = [&](const std::string& token, const char* expected) {
         return std::runtime_error(Location(hydro_file_path, line_number) + "\"" + Trim(line) + "\": the value \"" +
                                   Trim(token) + "\" is not " + expected);
@@ -447,30 +550,15 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
     auto ParseDouble = [&](const std::string& str, double default_val) {
         const std::string token = Trim(str);
         if (token.empty()) return default_val;
-        size_t pos = 0;
         double v = 0.0;
-        try {
-            v = std::stod(token, &pos);
-        } catch (const std::exception&) {
-            pos = 0;
-        }
-        if (pos == 0 || pos != token.size()) throw value_error(str, "a number");
+        if (!ParseNumberToken(token, false, v)) throw value_error(str, "a finite number");
         return v;
     };
     auto ParseInt = [&](const std::string& str, int default_val) {
         const std::string token = Trim(str);
         if (token.empty()) return default_val;
-        size_t pos = 0;
-        long long v = 0;
-        try {
-            v = std::stoll(token, &pos);
-        } catch (const std::exception&) {
-            pos = 0;
-        }
-        if (pos == 0 || pos != token.size() || v < std::numeric_limits<int>::min() ||
-            v > std::numeric_limits<int>::max()) {
-            throw value_error(str, "an integer");
-        }
+        double v = 0.0;
+        if (!ParseNumberToken(token, true, v)) throw value_error(str, "an integer");
         return static_cast<int>(v);
     };
     auto ParseBool = [&](const std::string& str, bool default_val) {
@@ -541,17 +629,9 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
                 throw std::runtime_error(Location(hydro_file_path, line_number) +
                                          "'hydrodynamics:' appears twice; a hydro file has one such section");
             }
+            leave_section();
             in_hydrodynamics = true;
             hydrodynamics_found = true;
-            in_bodies = false;
-            in_waves = false;
-            in_body = false;
-            in_excitation = false;
-            in_radiation = false;
-            in_radiation_state_space = false;
-            in_radiation_smoothing = in_radiation_taper = in_radiation_diagnostics = false;
-            in_moordyn = false;
-            in_divergence = false;
             continue;
         }
 
@@ -582,101 +662,39 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
         
         // Check for subsections (indent = 2)
         if (indent == 2 && is_header && line_key == "bodies") {
+            leave_section();
             in_bodies = true;
-            in_waves = false;
-            in_body = false;
-            in_excitation = false;
-            in_radiation = false;
-            in_radiation_state_space = false;
-            in_radiation_smoothing = in_radiation_taper = in_radiation_diagnostics = false;
-            in_moordyn = false;
-            in_divergence = false;
             continue;
         }
         
         if (indent == 2 && is_header && line_key == "waves") {
-            if (in_body && !current_body.name.empty()) {
-                data.bodies.push_back(current_body);
-                explicit_hydrostatics_flags.push_back(body_had_hydrostatics_block);
-            }
+            leave_section();
             in_waves = true;
-            in_bodies = false;
-            in_body = false;
-            in_excitation = false;
-            in_radiation = false;
-            in_radiation_state_space = false;
-            in_radiation_smoothing = in_radiation_taper = in_radiation_diagnostics = false;
-            in_moordyn = false;
-            in_divergence = false;
             continue;
         }
 
         if (indent == 2 && is_header && line_key == "excitation") {
-            if (in_body && !current_body.name.empty()) {
-                data.bodies.push_back(current_body);
-                explicit_hydrostatics_flags.push_back(body_had_hydrostatics_block);
-            }
+            leave_section();
             in_excitation = true;
-            in_radiation = false;
-            in_radiation_state_space = false;
-            in_radiation_smoothing = in_radiation_taper = in_radiation_diagnostics = false;
-            in_bodies = false;
-            in_waves = false;
-            in_body = false;
-            in_moordyn = false;
-            in_divergence = false;
             continue;
         }
 
         if (indent == 2 && is_header && line_key == "radiation") {
-            if (in_body && !current_body.name.empty()) {
-                data.bodies.push_back(current_body);
-                explicit_hydrostatics_flags.push_back(body_had_hydrostatics_block);
-            }
+            leave_section();
             in_radiation = true;
-            in_radiation_state_space = false;
-            in_radiation_smoothing = in_radiation_taper = in_radiation_diagnostics = false;
-            in_excitation = false;
-            in_bodies = false;
-            in_waves = false;
-            in_body = false;
-            in_moordyn = false;
-            in_divergence = false;
             continue;
         }
 
         if (indent == 2 && is_header && line_key == "moordyn") {
-            if (in_body && !current_body.name.empty()) {
-                data.bodies.push_back(current_body);
-                explicit_hydrostatics_flags.push_back(body_had_hydrostatics_block);
-            }
+            leave_section();
             in_moordyn = true;
-            in_bodies = false;
-            in_waves = false;
-            in_excitation = false;
-            in_radiation = false;
-            in_radiation_state_space = false;
-            in_radiation_smoothing = in_radiation_taper = in_radiation_diagnostics = false;
-            in_body = false;
-            in_divergence = false;
             continue;
         }
 
         if (indent == 2 && is_header && line_key == "divergence") {
-            if (in_body && !current_body.name.empty()) {
-                data.bodies.push_back(current_body);
-                explicit_hydrostatics_flags.push_back(body_had_hydrostatics_block);
-            }
+            leave_section();
             in_divergence = true;
             data.divergence.has_any = true;
-            in_bodies = false;
-            in_waves = false;
-            in_excitation = false;
-            in_radiation = false;
-            in_radiation_state_space = false;
-            in_radiation_smoothing = in_radiation_taper = in_radiation_diagnostics = false;
-            in_body = false;
-            in_moordyn = false;
             continue;
         }
         
@@ -698,12 +716,7 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
                 line_key != "attach_infinite_frequency_added_mass") {
                 ThrowUnknownKey(hydro_file_path, line_number, "'hydrodynamics." + line_key + "'", kHydroKeys);
             }
-            if (in_body && !current_body.name.empty()) {
-                data.bodies.push_back(current_body);
-                explicit_hydrostatics_flags.push_back(body_had_hydrostatics_block);
-            }
-            in_bodies = in_waves = in_body = in_excitation = in_radiation = in_moordyn = in_divergence = false;
-            in_radiation_state_space = in_radiation_smoothing = in_radiation_taper = in_radiation_diagnostics = false;
+            leave_section();
         }
 
         // Check for body list item (indent = 4, starts with "- name")
@@ -846,6 +859,10 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
                 // radiation: section parsing
                 // ─────────────────────────────────────────────────────────────
                 else if (in_radiation && indent == 4) {
+                    // A key at this level ends any open smoothing, taper,
+                    // diagnostics or state_space block; the block keys reopen theirs.
+                    in_radiation_state_space = in_radiation_smoothing = in_radiation_taper = false;
+                    in_radiation_diagnostics = false;
                     if (key == "method") {
                         set_radiation_method(value, "hydrodynamics.radiation.method");
                     } else if (key == "truncation_time") {
@@ -955,7 +972,7 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
                     } else {
                         ThrowUnknownKey(hydro_file_path, line_number, "'hydrodynamics." + key + "'", kHydroKeys);
                     }
-                } else if (in_body) {
+                } else if (in_body && (indent == 6 || (in_body_hydrostatics && indent == 8))) {
                     // Reset hydrostatics sub-block when indent returns to body level
                     if (indent <= 6) {
                         in_body_hydrostatics = false;
@@ -1181,6 +1198,7 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
                         waves_amplitude_set = true;
                     } else if (!in_period_block && (key_lower == "period" || key_lower == "t" || key_lower == "tp" || key_lower == "p")) {
                         period_block_seen = true;
+                        period_block_line = line_number;
                         period_form_values = period_form_linspace = period_form_range = false;
                         data.waves.period_values.clear();
                         // Scalar on same line
@@ -1202,27 +1220,29 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
                             }
                             data.waves.period = data.waves.period_values.front();
                             period_form_values = true;
+                        } else if (value.empty() || value == "|" || value == ">") {
+                            // Block form on the following lines
+                            in_period_block = true;
+                            period_block_indent = indent;
                         } else {
-                            // Inline forms on same line
-                            // values inline list inside braces
-                            if (value.find("values") != std::string::npos && value.find('[') != std::string::npos) {
-                                auto lb = value.find('['); auto rb = value.find(']');
-                                if (lb != std::string::npos && rb != std::string::npos && rb > lb) {
-                                    std::string inner = value.substr(lb + 1, rb - lb - 1);
-                                    for (char& ch : inner) if (ch == ',') ch = ' ';
-                                    std::istringstream iss(inner);
-                                    double v; while (iss >> v) data.waves.period_values.push_back(v);
-                                    if (!data.waves.period_values.empty()) {
-                                        data.waves.period = data.waves.period_values.front();
-                                        period_form_values = true;
-                                    }
-                                }
+                            // Inline mapping: period: {values: [a, b, ...]}
+                            const std::string where = Location(hydro_file_path, line_number);
+                            const auto kv = parse_inline_brace_kv(value);
+                            if (kv.size() != 1 || kv.front().first != "values") {
+                                throw std::runtime_error(where + "waves.period as an inline mapping must be "
+                                                         "{values: [a, b, ...]}; got \"" + value +
+                                                         "\". Use a period: block for linspace or range.");
                             }
-                            // Start nested block
-                            if (value.empty() || value == "|" || value == ">") {
-                                in_period_block = true;
-                                period_block_indent = indent;
+                            const auto items = SplitInlineList(kv.front().second, where + "waves.period.values");
+                            if (items.empty()) {
+                                throw std::runtime_error(where + "waves.period.values list is empty");
                             }
+                            for (size_t i = 0; i < items.size(); ++i) {
+                                data.waves.period_values.push_back(ParseStrictDouble(
+                                    items[i], where + "waves.period.values entry " + std::to_string(i + 1)));
+                            }
+                            data.waves.period = data.waves.period_values.front();
+                            period_form_values = true;
                         }
                     } else if (in_period_block && key == "values" && value.empty()) {
                         // period:\n  values:\n    - a\n    - b
@@ -1232,7 +1252,7 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
                                                          "waves.period.values has no values");
                             }
                             if (period_form_linspace || period_form_range) {
-                                throw std::runtime_error("waves.period: multiple forms specified (values + other)");
+                                throw std::runtime_error(Location(hydro_file_path, list.key_line) + "waves.period: multiple forms specified (values + other)");
                             }
                             data.waves.period_values.clear();
                             for (size_t i = 0; i < list.items.size(); ++i) {
@@ -1257,7 +1277,7 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
                         }
                         data.waves.period = data.waves.period_values.front();
                         if (period_form_linspace || period_form_range) {
-                            throw std::runtime_error("waves.period: multiple forms specified (values + other)");
+                            throw std::runtime_error(Location(hydro_file_path, line_number) + "waves.period: multiple forms specified (values + other)");
                         }
                         period_form_values = true;
                     } else if (in_period_block && key == "linspace") {
@@ -1276,10 +1296,14 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
                             }
                         }
                         if (!(hasS && hasE && hasN) || num < 2) {
-                            throw std::runtime_error("waves.period: invalid linspace (require start, stop, num>=2)");
+                            throw std::runtime_error(Location(hydro_file_path, line_number) + "waves.period: invalid linspace (require start, stop, num>=2)");
+                        }
+                        if (static_cast<std::size_t>(num) > kMaxPeriodValues) {
+                            throw std::runtime_error(Location(hydro_file_path, line_number) + "waves.period: linspace num " + std::to_string(num) +
+                                                     " exceeds " + std::to_string(kMaxPeriodValues) + " periods");
                         }
                         if (period_form_values || period_form_range) {
-                            throw std::runtime_error("waves.period: multiple forms specified");
+                            throw std::runtime_error(Location(hydro_file_path, line_number) + "waves.period: multiple forms specified");
                         }
                         period_form_linspace = true;
                         data.waves.period_values.clear();
@@ -1308,10 +1332,14 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
                             }
                         }
                         if (!(hasS && hasE && hasStep) || step <= 0.0 || stop < start) {
-                            throw std::runtime_error("waves.period: invalid range (require start<=stop, step>0)");
+                            throw std::runtime_error(Location(hydro_file_path, line_number) + "waves.period: invalid range (require start<=stop, step>0)");
+                        }
+                        if ((stop - start) / step > static_cast<double>(kMaxPeriodValues)) {
+                            throw std::runtime_error(Location(hydro_file_path, line_number) + "waves.period: range gives more than " +
+                                                     std::to_string(kMaxPeriodValues) + " periods");
                         }
                         if (period_form_values || period_form_linspace) {
-                            throw std::runtime_error("waves.period: multiple forms specified");
+                            throw std::runtime_error(Location(hydro_file_path, line_number) + "waves.period: multiple forms specified");
                         }
                         period_form_range = true;
                         data.waves.period_values.clear();
@@ -1319,20 +1347,30 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
                         const double eps = 1e-9;
                         while (t < stop - eps) {
                             data.waves.period_values.push_back(t);
+                            if (t + step == t || data.waves.period_values.size() > kMaxPeriodValues) {
+                                // The step is lost in rounding at this magnitude, so t cannot reach stop.
+                                throw std::runtime_error(Location(hydro_file_path, line_number) + "waves.period: range step does not advance from " +
+                                                         std::to_string(t) + " in double precision");
+                            }
                             t += step;
                         }
                         if (inclusive) {
-                            if (std::abs((data.waves.period_values.empty() ? start : data.waves.period_values.back()) - stop) > eps) {
-                                // add last if not already close to stop and within tolerance by stepping once more would overshoot but inclusive means include stop
+                            if (data.waves.period_values.empty() ||
+                                std::abs(data.waves.period_values.back() - stop) > eps) {
+                                // Include stop (also the single period of start == stop).
                                 data.waves.period_values.push_back(stop);
                             } else {
                                 // if already at stop within eps, ensure exact stop
                                 data.waves.period_values.back() = stop;
                             }
                         }
+                        if (data.waves.period_values.size() > kMaxPeriodValues) {
+                            throw std::runtime_error(Location(hydro_file_path, line_number) + "waves.period: range gives more than " +
+                                                     std::to_string(kMaxPeriodValues) + " periods");
+                        }
                         if (data.waves.period_values.empty()) {
                             // Degenerate (start==stop and inclusive false) not allowed per rules
-                            throw std::runtime_error("waves.period: range produced no values");
+                            throw std::runtime_error(Location(hydro_file_path, line_number) + "waves.period: range produced no values");
                         }
                         data.waves.period = data.waves.period_values.front();
                     } else if (!in_period_block && key_lower == "direction") {
@@ -1391,11 +1429,12 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
                         ThrowUnknownKey(hydro_file_path, line_number, "'hydrodynamics.waves." + key + "'",
                                         kWavesKeys);
                     }
-                } else if (in_moordyn) {
+                } else if (in_moordyn && indent == 4) {
                     std::string key_lower = key;
                     std::transform(key_lower.begin(), key_lower.end(), key_lower.begin(), ::tolower);
                     if (key_lower == "enabled") {
                         data.moordyn_enabled = ParseBool(value, false);
+                        moordyn_enabled_line = line_number;
                     } else if (key_lower == "input_file") {
                         data.moordyn_input_file = ResolvePath(value, hydro_file_path);
                     } else if (key_lower == "bodies" && value.empty()) {
@@ -1415,23 +1454,14 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
                             }
                         });
                     } else if (key_lower == "bodies") {
-                        // Parse [body1, body2] list
-                        std::string list_str = value;
-                        // Strip brackets
-                        size_t lb = list_str.find('[');
-                        size_t rb = list_str.find(']');
-                        if (lb != std::string::npos && rb != std::string::npos && rb > lb) {
-                            list_str = list_str.substr(lb + 1, rb - lb - 1);
-                        }
-                        // Split by commas
-                        std::istringstream iss(list_str);
-                        std::string token;
-                        while (std::getline(iss, token, ',')) {
-                            token.erase(0, token.find_first_not_of(" \t"));
-                            token.erase(token.find_last_not_of(" \t") + 1);
-                            if (!token.empty()) {
-                                data.moordyn_body_names.push_back(token);
+                        // Inline list [body1, body2]
+                        const std::string where = Location(hydro_file_path, line_number) + "moordyn.bodies";
+                        const auto items = SplitInlineList(value, where);
+                        for (size_t i = 0; i < items.size(); ++i) {
+                            if (items[i].empty()) {
+                                throw std::runtime_error(where + " entry " + std::to_string(i + 1) + " is empty");
                             }
+                            data.moordyn_body_names.push_back(items[i]);
                         }
                     } else if (key_lower == "visualization_line_radius") {
                         data.moordyn_visualization_line_radius = ParseDouble(value, -1.0);
@@ -1443,7 +1473,7 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
                         ThrowUnknownKey(hydro_file_path, line_number, "'hydrodynamics.moordyn." + key + "'",
                                         kMoorDynKeys);
                     }
-                } else if (in_divergence) {
+                } else if (in_divergence && indent == 4) {
                     std::string key_lower = key;
                     std::transform(key_lower.begin(), key_lower.end(), key_lower.begin(), ::tolower);
                     if (key_lower == "enabled") {
@@ -1468,6 +1498,12 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
                         ThrowUnknownKey(hydro_file_path, line_number, "'hydrodynamics.divergence." + key + "'",
                                         kDivergenceKeys);
                     }
+                } else {
+                    // Admitted by the indentation rule above but read by no section.
+                    throw std::runtime_error(Location(hydro_file_path, line_number) + "key '" + key +
+                                             "' at an indentation of " + std::to_string(indent) +
+                                             " spaces is not read here. Check the indentation (2 spaces per "
+                                             "level) and the enclosing section.");
                 }
             }
         }
@@ -1501,13 +1537,13 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
         if (period_form_linspace) forms++;
         if (period_form_range) forms++;
         if (forms > 1) {
-            throw std::runtime_error("waves.period: multiple forms specified");
+            throw std::runtime_error(Location(hydro_file_path, period_block_line) + "waves.period: multiple forms specified");
         }
         if (data.waves.period_values.empty()) {
             if (data.waves.period > 0.0) {
                 data.waves.period_values.push_back(data.waves.period);
             } else {
-                throw std::runtime_error("waves.period: invalid or empty specification");
+                throw std::runtime_error(Location(hydro_file_path, period_block_line) + "waves.period: invalid or empty specification");
             }
         }
     } else {
@@ -1665,7 +1701,64 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
         }
     }
     
+    // Checked here as well as in ValidateHydroConfig, so that the message has the line.
+    if (const std::string problem = MoorDynInputProblem(data); !problem.empty()) {
+        throw std::runtime_error(Location(hydro_file_path, moordyn_enabled_line) + problem);
+    }
+    try {
+        ValidateHydroConfig(data);
+    } catch (const std::exception& e) {
+        throw std::runtime_error(hydro_file_path + ": " + e.what());
+    }
     return data;
+}
+
+void ValidateHydroConfig(const YAMLHydroData& data) {
+    // Fields that a campaign cell replaces after parsing must stay finite.
+    const auto& w = data.waves;
+    const std::pair<const char*, double> overridden[] = {
+        {"waves.height", w.height}, {"waves.period", w.period}, {"waves.direction", w.direction}};
+    for (const auto& [name, value] : overridden) {
+        if (!std::isfinite(value)) {
+            throw std::invalid_argument(std::string("hydrodynamics.") + name + " is not finite");
+        }
+    }
+    for (double v : w.period_values) {
+        if (!std::isfinite(v)) throw std::invalid_argument("hydrodynamics.waves.period contains a non-finite value");
+    }
+
+    // A requested mooring needs its MoorDyn input; an empty input_file names the
+    // hydro file's directory, not a file.
+    if (const std::string problem = MoorDynInputProblem(data); !problem.empty()) {
+        throw std::invalid_argument(problem);
+    }
+
+    // Enumerated settings: an unrecognised name is an error, not a default.
+    auto require_one_of = [](const std::string& key, const std::string& value, const std::string& normalised,
+                             std::initializer_list<const char*> valid, const char* listed) {
+        for (const char* v : valid) {
+            if (normalised == v) return;
+        }
+        throw std::invalid_argument("hydrodynamics." + key + " '" + value + "' is not supported; valid: " + listed);
+    };
+    std::string excitation;
+    for (char c : data.excitation_method) {
+        if (!std::isspace(static_cast<unsigned char>(c))) {
+            excitation += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        }
+    }
+    require_one_of("excitation.method", data.excitation_method, excitation,
+                   {"", "auto", "irf_convolution", "irf", "frequency_domain", "fd"},
+                   "auto, irf_convolution (irf), frequency_domain (fd)");
+    std::string radiation = data.radiation_method;
+    std::transform(radiation.begin(), radiation.end(), radiation.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    require_one_of("radiation.method", data.radiation_method, radiation,
+                   {"", "rirf_convolution", "state_space", "constant_coefficients"},
+                   "rirf_convolution, state_space, constant_coefficients");
+    const std::string& smoothing = data.radiation_kernel_processing.smoothing_type;
+    require_one_of("radiation.smoothing.type", smoothing, smoothing, {"none", "moving_average", "sg"},
+                   "none, moving_average, sg (Savitzky-Golay)");
 }
 
 }  // namespace seastack::hydro

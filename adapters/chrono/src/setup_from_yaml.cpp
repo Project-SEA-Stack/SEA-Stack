@@ -8,6 +8,7 @@
 
 #include <seastack/adapters/chrono/setup_from_yaml.h>
 #include <seastack/hydro/config/config_loader.h>
+#include <seastack/hydro/config/yaml_parser.h>
 #include <seastack/adapters/chrono/hydro_system.h>
 #include <chrono/physics/ChSystem.h>
 #ifdef SEASTACK_HAVE_MOORDYN
@@ -368,7 +369,17 @@ std::unique_ptr<HydroSystem> SetupHydroFromYAML(
     double timestep,
     double sim_duration,
     double ramp_duration) {
-    
+    // Settings may have changed since they were read (campaign cells).
+    seastack::hydro::ValidateHydroConfig(hydro_data);
+#ifndef SEASTACK_HAVE_MOORDYN
+    // A requested feature that this build cannot provide stops before the first step.
+    if (hydro_data.moordyn_enabled) {
+        throw std::runtime_error(
+            "hydrodynamics.moordyn.enabled is true, but this build of SEA-Stack has no MoorDyn support "
+            "(SEASTACK_ENABLE_MOORDYN=OFF), so the mooring cannot be applied");
+    }
+#endif
+
     // Match hydrodynamic bodies with Chrono bodies (multibody: matches all configured bodies)
     std::string h5_file_path;
     std::vector<HydroBody> ordered_configs;
@@ -663,7 +674,7 @@ std::unique_ptr<HydroSystem> SetupHydroFromYAML(
     // MoorDyn mooring coupling (optional)
     // ─────────────────────────────────────────────────────────────────────────
 #ifdef SEASTACK_HAVE_MOORDYN
-    if (hydro_data.moordyn_enabled && !hydro_data.moordyn_input_file.empty()) {
+    if (hydro_data.moordyn_enabled) {  // ValidateHydroConfig requires the input file
         MoorDynConfig md_cfg;
         md_cfg.enabled = true;
         md_cfg.input_file = hydro_data.moordyn_input_file;
@@ -689,12 +700,6 @@ std::unique_ptr<HydroSystem> SetupHydroFromYAML(
         seastack::infra::cli::LogDebug(seastack::infra::cli::CreateAlignedLine(
             "+", "MoorDyn", hydro_data.moordyn_input_file +
             " (" + std::to_string(md_cfg.coupled_body_indices.size()) + " bodies)"));
-    }
-#else
-    if (hydro_data.moordyn_enabled) {
-        seastack::infra::cli::LogWarning(
-            "MoorDyn is enabled in YAML but SEA-Stack was built without "
-            "SEASTACK_ENABLE_MOORDYN. Mooring forces will be ignored.");
     }
 #endif
 

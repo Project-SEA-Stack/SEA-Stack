@@ -136,7 +136,7 @@ def main() -> int:
         print("Hydro value tokens")
         case = prepare(root, "value_comma", "rm3/regular_waves", 1.0)
         edit(next(case.glob("*.hydro.yaml")), "height: 2.0", "height: 2,5")
-        expect_stop(exe, [str(case)], "the value \"2,5\" is not a number", "height: 2,5")
+        expect_stop(exe, [str(case)], "the value \"2,5\" is not a finite number", "height: 2,5")
         case = prepare(root, "value_shipped", "rm3/regular_waves", 1.0)
         expect_run(exe, [str(case)], "height: 2.0 as shipped")
 
