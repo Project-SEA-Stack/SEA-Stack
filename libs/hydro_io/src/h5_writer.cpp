@@ -20,6 +20,19 @@
 
 namespace {
 
+// Wrap a group id from H5Gopen2/H5Gcreate2. H5::Group(hid_t) takes its own
+// reference, so the one returned by the C call is released here; otherwise the
+// group, and with it the file, would stay open until the process exits (a
+// serial campaign would hold one file per cell). The count is checked so that
+// an HDF5 build whose constructor does not take a reference is unaffected.
+H5::Group AdoptGroupId(hid_t gid) {
+    H5::Group group(gid);
+    if (H5Iget_ref(gid) > 1) {
+        H5Idec_ref(gid);
+    }
+    return group;
+}
+
 // Prefer the C API for open-or-create navigation: some platforms ship HDF5 C++ exceptions that do
 // not reliably unwind into our catch handlers when thrown from libhdf5_cpp (release binaries).
 H5::Group OpenRootGroupC(const H5::H5File& file) {
@@ -27,7 +40,7 @@ H5::Group OpenRootGroupC(const H5::H5File& file) {
     if (gid < 0) {
         throw std::runtime_error("HDF5: could not open root group '/'");
     }
-    return H5::Group(gid);
+    return AdoptGroupId(gid);
 }
 
 H5::Group OpenOrCreateChildGroupC(hid_t parent_id, const std::string& part) {
@@ -39,7 +52,7 @@ H5::Group OpenOrCreateChildGroupC(hid_t parent_id, const std::string& part) {
             throw std::runtime_error("HDF5: failed to open or create child group '" + part + "'");
         }
     }
-    return H5::Group(gid);
+    return AdoptGroupId(gid);
 }
 
 }  // namespace
