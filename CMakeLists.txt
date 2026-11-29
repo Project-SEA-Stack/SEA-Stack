@@ -6,7 +6,7 @@ cmake_policy(SET CMP0091 NEW)
 cmake_policy(SET CMP0074 NEW)
 
 project(SEAStack
-    VERSION 1.1.1
+    VERSION 1.2.0
     DESCRIPTION "Modular offshore system simulation platform"
     LANGUAGES CXX
 )
