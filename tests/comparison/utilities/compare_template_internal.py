@@ -9,10 +9,14 @@ different code paths within the same simulation run.
 
 Usage:
     from compare_template_internal import run_internal_comparison
+
+Every comparison decides its status through comparison_verdict.Verdict
+(tests/utilities), which writes <results dir>/status.json before any plot is
+drawn and returns the exit code. Two histories are aligned only through
+comparison_verdict.align_window, over a window declared by the case.
 """
 
-import json
-import os
+import math
 import sys
 from pathlib import Path
 
@@ -31,8 +35,17 @@ try:
 except ImportError:
     HAS_MATPLOTLIB = False
 
-# Import shared plotting helpers
+# Shared verdict rule and plotting helpers (tests/utilities)
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "utilities"))
+from comparison_verdict import (  # noqa: E402
+    ComparisonInputError,
+    Verdict,
+    align_window,
+    history,
+    require_coverage,
+    require_file,
+)
+
 try:
     from plot_helpers import (
         apply_modern_style,
@@ -96,34 +109,108 @@ def compute_phase_error(a, b, omega, time, skip_time=0.0):
     return phase_b - phase_a
 
 
-def write_comparison_status(output_dir, test_name, metrics, passed=None, *, warning=False):
-    """Write a .status.json for an internal comparison.
+def status_verdict(output_dir, test_name, *, informational=False):
+    """Verdict that writes <output_dir>/status.json, the file the comparison report reads."""
+    return Verdict(test_name, Path(output_dir) / "status.json", informational=informational)
 
-    Comparison tests are informational by default (no pass/fail) unless
-    explicit thresholds are provided.
+
+def write_comparison_status(output_dir, test_name, metrics, passed=None, *, warning=False, comparisons=0):
+    """Write status.json for an internal comparison through Verdict; returns the exit code.
+
+    Without `passed` the comparison is informational: INFO, or WARN when
+    `warning` is set. A `passed` result counts only when `comparisons` (the
+    number of comparisons it summarises) is at least one; otherwise it is a
+    FAIL. Every metric must be finite. New scripts should record their
+    comparisons on a Verdict directly.
     """
-    status_dir = Path(output_dir)
-    status_dir.mkdir(parents=True, exist_ok=True)
+    verdict = status_verdict(output_dir, test_name, informational=passed is None)
+    for name, value in metrics.items():
+        verdict.info(name, value)
+    if passed is not None:
+        if comparisons < 1:
+            verdict.fail("a pass/fail result was reported without an executed comparison")
+        else:
+            verdict.require(bool(passed), f"{test_name}: {comparisons} comparison(s)")
+    elif warning:
+        verdict.compare("guideline_exceeded", 1.0, warn_max=0.0, record=False)
+    return verdict.finish()
 
-    from datetime import datetime
 
-    if passed is None:
-        status = "WARN" if warning else "INFO"
-    else:
-        status = "PASS" if passed else "FAIL"
+def load_history(path, what, columns=(1,), comments='#'):
+    """Time and value columns of a whitespace-separated result file, validated.
 
-    payload = {
-        "test_name": test_name,
-        "status": status,
-        "timestamp": datetime.now().isoformat(),
-        "metrics": metrics,
-    }
+    Returns (t, y) with y of shape (n,) for one column or (n, len(columns)).
+    Raises ComparisonInputError if the file is missing, unreadable, empty,
+    non-finite or not strictly increasing in time.
+    """
+    path = require_file(path, what)
+    try:
+        data = np.loadtxt(path, comments=comments, ndmin=2)
+    except ValueError as e:
+        raise ComparisonInputError(f"{what}: cannot read {path} ({e})") from e
+    if data.shape[0] == 0 or data.shape[1] <= max(columns):
+        raise ComparisonInputError(f"{what}: {path} has no rows or fewer than {max(columns) + 1} columns")
+    values = data[:, columns[0]] if len(columns) == 1 else data[:, list(columns)]
+    return history(data[:, 0], values, what)
 
-    status_file = status_dir / "status.json"
-    with open(status_file, 'w', encoding='utf-8') as f:
-        json.dump(payload, f, indent=2)
 
-    return payload
+def load_table(path, what, n_columns=None, comments='#'):
+    """A finite, non-empty numeric table (e.g. reference coefficients), one row per entry.
+
+    Raises ComparisonInputError if the file is missing, unreadable, empty,
+    non-finite or (when `n_columns` is given) has a different number of columns.
+    """
+    path = require_file(path, what)
+    try:
+        table = np.loadtxt(path, comments=comments, ndmin=2)
+    except ValueError as e:
+        raise ComparisonInputError(f"{what}: cannot read {path} ({e})") from e
+    if table.shape[0] == 0 or (n_columns is not None and table.shape[1] != n_columns):
+        raise ComparisonInputError(f"{what}: expected a non-empty table of {n_columns} columns in {path}")
+    if not np.isfinite(table).all():
+        raise ComparisonInputError(f"{what}: non-finite value in {path}")
+    return table
+
+
+def step_loop_window(times, start, duration, dt, what):
+    """Comparison window of a record written by a generator loop of the form
+
+        while (system.GetChTime() <= duration) { system.DoStepDynamics(dt); record(); }
+
+    The record must cover [start, duration]. Such a loop also writes the step
+    that ends it, so the last sample lies after `duration` by at most one step
+    `dt`; the window ends at that sample. Returns (start, end) [s].
+    """
+    require_coverage(times, (start, duration), what)
+    end = float(times[-1])
+    if end > duration + dt * (1.0 + 1e-6):
+        raise ComparisonInputError(
+            f"{what}: the record ends at {end:g} s, more than one step ({dt:g} s) after the configured "
+            f"end {duration:g} s; it is not from this configuration")
+    return (float(start), end)
+
+
+def require_fit_window(times, end, n_periods, omega, dt, what):
+    """Require a record to cover the last `n_periods` wave periods before the
+    generator's configured end time `end` [s], to within one time step `dt`.
+
+    The steady-state fits keep their existing selection (the last n_periods
+    of the record); this check makes sure that selection is the declared one.
+    """
+    period = 2.0 * math.pi / omega
+    require_coverage(times, (end - n_periods * period, end), what, tolerance=dt)
+    if times[-1] > end + dt:
+        raise ComparisonInputError(
+            f"{what}: the record ends at {times[-1]:g} s, after the configured end {end:g} s; "
+            "it is not from this configuration")
+
+
+def draw_plots(draw):
+    """Draw plots after the verdict has been written; a plotting error does not change it."""
+    try:
+        draw()
+    except Exception as e:  # noqa: BLE001 - any plotting failure leaves the verdict as written
+        print(f"Warning: plots not drawn ({type(e).__name__}: {e}); the verdict above stands")
 
 
 def plot_comparison(time, signal_a, signal_b, *, label_a, label_b,
@@ -248,52 +335,57 @@ def plot_comparison(time, signal_a, signal_b, *, label_a, label_b,
 
 def run_internal_comparison(results_file_a, results_file_b, *,
                             test_name, label_a, label_b, y_label,
-                            skip_time=0.0, thresholds=None):
+                            window, skip_time=0.0, thresholds=None):
     """Run a full internal method comparison.
 
     Args:
-        results_file_a, results_file_b: Paths to result text files.
+        results_file_a, results_file_b: Paths to result text files (time, value).
         test_name:    Test identifier for status file and plots.
         label_a:      Legend label for method A.
         label_b:      Legend label for method B.
         y_label:      Y-axis label for comparison plot.
-        skip_time:    Skip initial transient (seconds).
-        thresholds:   Optional (l2_max, linf_max) tuple for pass/fail.
+        window:       Function (t_a) -> declared comparison window (start, end) [s],
+                      e.g. a step_loop_window() of the generator. Both records
+                      must cover it; B is compared on the samples of A in it.
+        skip_time:    Initial transient excluded from the window [s] (plot marker).
+        thresholds:   Optional (l2_max, linf_max) tuple for pass/fail; without
+                      it the comparison is informational (INFO).
 
     Returns:
-        (l2_norm, linf_norm, passed_or_none)
+        (l2_norm, linf_norm, exit_code)
     """
-    data_a = np.loadtxt(results_file_a, comments='#')
-    data_b = np.loadtxt(results_file_b, comments='#')
+    output_dir = Path(results_file_a).parent
+    verdict = status_verdict(output_dir, test_name, informational=not thresholds)
+    try:
+        time_a, signal_a = load_history(results_file_a, f"{label_a} result")
+        time_b, signal_b = load_history(results_file_b, f"{label_b} result")
+        t, a, b = align_window(time_a, signal_a, time_b, signal_b, window(time_a),
+                               f"{label_a} vs {label_b}")
+    except ComparisonInputError as e:
+        verdict.fail(str(e))
+        return math.nan, math.nan, verdict.finish()
 
-    time_a, signal_a = data_a[:, 0], data_a[:, 1]
-    time_b, signal_b = data_b[:, 0], data_b[:, 1]
-
-    if len(time_a) != len(time_b):
-        min_len = min(len(time_a), len(time_b))
-        time_a, signal_a = time_a[:min_len], signal_a[:min_len]
-        time_b, signal_b = time_b[:min_len], signal_b[:min_len]
-
-    l2, linf = compute_norms(signal_a, signal_b, skip_time=skip_time, time=time_a)
-
-    passed = None
+    l2, linf = compute_norms(a, b)
     if thresholds:
         l2_max, linf_max = thresholds
-        passed = (l2 <= l2_max) and (linf <= linf_max)
-
-    metrics = {"l2_norm": float(l2), "linf_norm": float(linf)}
-
-    output_dir = Path(results_file_a).parent
-    write_comparison_status(output_dir, test_name, metrics, passed)
+        verdict.compare("l2_norm", l2, max_value=l2_max)
+        verdict.compare("linf_norm", linf, max_value=linf_max)
+    else:
+        verdict.info("l2_norm", l2)
+        verdict.info("linf_norm", linf)
+    print(f"  {test_name}: L2={l2:.2e}, Linf={linf:.2e}")
+    code = verdict.finish()
 
     plot_path = output_dir / "plots" / "comparison.png"
-    plot_comparison(time_a, signal_a, signal_b,
-                    label_a=label_a, label_b=label_b,
-                    title=f"{test_name}: {label_a} vs {label_b}",
-                    y_label=y_label, output_path=str(plot_path),
-                    skip_time=skip_time)
+    shown = (time_a, signal_a, signal_b) if same_samples(time_a, time_b) else (t, a, b)
+    draw_plots(lambda: plot_comparison(*shown,
+                                       label_a=label_a, label_b=label_b,
+                                       title=f"{test_name}: {label_a} vs {label_b}",
+                                       y_label=y_label, output_path=str(plot_path),
+                                       skip_time=skip_time))
+    return l2, linf, code
 
-    status_str = f"PASS" if passed else (f"FAIL" if passed is False else "INFO")
-    print(f"  {test_name}: L2={l2:.2e}, Linf={linf:.2e} [{status_str}]")
 
-    return l2, linf, passed
+def same_samples(t_a, t_b):
+    """True if two records have the same sample times (for plotting whole records together)."""
+    return len(t_a) == len(t_b) and bool(np.array_equal(t_a, t_b))

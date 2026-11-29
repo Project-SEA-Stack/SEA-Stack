@@ -13,6 +13,8 @@ set(SEASTACK_SKIP_MISSING_PYTHON_DEPS 77)
 function(build_verification_test TEST_GROUP TEST_NAME)
 
    message(STATUS "...${TEST_NAME} (verification)")
+   # Registered groups, written to expected_groups.txt for the report gate.
+   set_property(GLOBAL APPEND PROPERTY SEASTACK_VERIFICATION_GROUPS "${TEST_GROUP}")
 
    seastack_verification_split_group("${TEST_GROUP}" VF VC)
    seastack_ctest_name(verification "${VF}" "${VC}" RUN TEST_CTEST_RUN)
@@ -104,6 +106,7 @@ endfunction()
 function(build_rao_verification_test VER_GROUP VER_NAME REG_TEST_NAME REG_MODEL_DIR)
 
    message(STATUS "...${VER_NAME} (verification, RAO compare + regression data)")
+   set_property(GLOBAL APPEND PROPERTY SEASTACK_VERIFICATION_GROUPS "${VER_GROUP}")
 
    seastack_verification_split_group("${VER_GROUP}" VF VC)
    seastack_ctest_name(verification "${VF}" "${VC}" VERIFICATION TEST_CTEST_VERIFY)
@@ -200,6 +203,12 @@ if(SEASTACK_ENABLE_MOORING)
 endif()
 list(APPEND ALL_VERIFICATION_DEPENDS test_verification_f3of_decay_multicode_verification)
 
+# The report gate requires a verdict from each registered group (one per line;
+# rm3_mooring only when SEASTACK_ENABLE_MOORING is on).
+get_property(_verification_groups GLOBAL PROPERTY SEASTACK_VERIFICATION_GROUPS)
+list(JOIN _verification_groups "\n" _verification_groups_text)
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/expected_groups.txt" "${_verification_groups_text}\n")
+
 # ── Verification Report Generation ─────────────────────────────────────
 # Output path uses $<CONFIG> so multi-config generators match the active build type.
 # Python creates the directory; do not use file(MAKE_DIRECTORY) with generator expressions.
@@ -221,6 +230,7 @@ add_test(
         --output-dir ${CMAKE_BINARY_DIR}/bin/$<CONFIG>/results/tests/verification/report
         --config $<CONFIG>
         ${_VERIFICATION_REPORT_PDF_FLAG}
+        --exit-on-failure
 )
 
 if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.22")

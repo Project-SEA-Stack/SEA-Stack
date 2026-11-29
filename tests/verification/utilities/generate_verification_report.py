@@ -27,7 +27,7 @@ from report_generator import (
     generate_pdf as shared_generate_pdf,
 )
 
-# CMake TEST_GROUP names / status prefixes (single source for ordering and scoping)
+# Built-in group names: the report order and scope when the build has no expected_groups.txt
 VERIFICATION_TEST_GROUPS = (
     "sphere_decay_multicode",
     "sphere_rao_sweep",
@@ -73,9 +73,70 @@ def _find_status_files(build_dir, config=None):
             continue
         status_data = record.get("status_data", {})
         test_name = status_data.get("test_name", record.get("test_name"))
-        if test_name:
+        if isinstance(test_name, str) and test_name:  # other names: see gate_problems
             results[test_name] = status_data
     return results
+
+
+def _counted(value) -> bool:
+    """A verdict's comparison count: an integer of at least one (bool excluded)."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+
+def registered_groups(build_dir):
+    """Verification groups registered in this build, from the build's
+    tests/verification/expected_groups.txt (written by CMake at configure
+    time), as (groups, error); error is a message, or None."""
+    expected_file = Path(build_dir) / "tests" / "verification" / "expected_groups.txt"
+    try:
+        if not expected_file.is_file():
+            return [], f"no registered verification groups in {expected_file} (configure the build first)"
+        groups = [line.strip() for line in expected_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+    except (OSError, UnicodeDecodeError) as error:
+        return [], f"cannot read {expected_file} ({error})"
+    if not groups:
+        return [], f"no registered verification groups in {expected_file} (configure the build first)"
+    return groups, None
+
+
+def gate_problems(build_dir, config):
+    """Reasons the verification results are not a complete, valid set.
+
+    Empty when every group registered in this build (`expected_groups.txt`,
+    written by CMake at configure time) has exactly one readable verdict that
+    names it in `test_name`, no verdict belongs to another name, and every
+    verdict found is a real outcome: PASS, WARN or INFO, a PASS or WARN with
+    at least one executed comparison.
+    """
+    groups, error = registered_groups(build_dir)
+    problems = [error] if error else []
+    unreadable = []
+    records = [r for r in find_status_files(build_dir, suite_filter="verification", config=config,
+                                            errors=unreadable)
+               if "verification" in r["path"].parts]
+    verdicts = []  # (test_name, payload) of every readable status file
+    for record in records:
+        name = record["status_data"].get("test_name")  # not the file name: a verdict names its case
+        if isinstance(name, str) and name:
+            verdicts.append((name, record["status_data"]))
+        else:
+            unreadable.append((record["path"], "test_name is missing or not a nonempty string"))
+    names = [name for name, _ in verdicts]
+    problems += [f"unreadable status file {path} ({reason})" for path, reason in unreadable]
+    problems += [f"more than one status file for {n}" for n in sorted({n for n in names if names.count(n) > 1})]
+    problems += [f"no status file for verification group {g}" for g in groups if g not in names]
+    if groups:
+        problems += [f"status file for {n}, which is not a verification group of this build"
+                     for n in sorted(set(names)) if n not in groups]
+    if not names and not unreadable:
+        problems.append("no verification status files found")
+    for name, payload in verdicts:
+        status = payload.get("status")
+        if status not in ("PASS", "WARN", "INFO"):
+            problems.append(f"{name}: status {status}")
+        elif status in ("PASS", "WARN") and not _counted(payload.get("comparisons")):
+            problems.append(f"{name}: {status} without an executed comparison")
+    return problems
 
 
 def _find_plot_files(build_dir, config=None):
@@ -88,7 +149,8 @@ def _find_plot_files(build_dir, config=None):
         config=config,
     )
     plots = defaultdict(list)
-    allowed_groups = frozenset(VERIFICATION_TEST_GROUPS)
+    groups, _ = registered_groups(build_dir)
+    allowed_groups = frozenset(groups or VERIFICATION_TEST_GROUPS)
     for record in plot_records:
         plot_path = record.get("path")
         if not plot_path:
@@ -108,27 +170,30 @@ def generate_report(build_dir, output_dir, config=None, html_styling=False):
     """Generate the verification report markdown.
 
     Returns:
-        (markdown_text, status_data)
+        (markdown_text, status_data, gate problems); the summary's outcome
+        is "Passed" only when there are no gate problems.
     """
     status_data = _find_status_files(build_dir, config=config)
     plots = _find_plot_files(build_dir, config=config)
 
-    verification_prefixes = list(VERIFICATION_TEST_GROUPS)
-
-    ver_status = {}
-    for name, payload in status_data.items():
-        for prefix in verification_prefixes:
-            if name.startswith(prefix):
-                ver_status[name] = payload
-                break
+    # The cases reported are the groups registered in this build (the gate's
+    # list); without that list, the built-in names (and the gate fails).
+    groups, _ = registered_groups(build_dir)
+    group_order = list(groups or VERIFICATION_TEST_GROUPS)
+    reported = set(group_order)
+    ver_status = {name: payload for name, payload in status_data.items() if name in reported}
 
     all_statuses = [p.get("status", "UNKNOWN") for p in ver_status.values()]
+    problems = gate_problems(build_dir, config)
     if not all_statuses:
-        outcome_line = "No verification data was found; run the verification suite first."
+        outcome_line = "**Failed** — no verification data was found; run the verification suite first."
     elif "FAIL" in all_statuses:
         outcome_line = (
             "**Failed** — one or more cases exceeded cross-code failure tolerances."
         )
+    elif problems:
+        shown = "; ".join(problems[:3]) + (f"; and {len(problems) - 3} more" if len(problems) > 3 else "")
+        outcome_line = f"**Failed** — the verification results are incomplete or invalid: {shown}."
     else:
         outcome_line = (
             "**Passed** — all cases are within published verification tolerances "
@@ -150,8 +215,7 @@ def generate_report(build_dir, output_dir, config=None, html_styling=False):
     content.append(f"- **Outcome:** {outcome_line}")
     content.append("")
 
-    allowed_plot_groups = frozenset(VERIFICATION_TEST_GROUPS)
-    ver_plot_groups = {g: ps for g, ps in plots.items() if g in allowed_plot_groups}
+    ver_plot_groups = {g: ps for g, ps in plots.items() if g in reported}
 
     if ver_plot_groups:
         content.append("## Results")
@@ -159,10 +223,9 @@ def generate_report(build_dir, output_dir, config=None, html_styling=False):
 
         def _plot_sort_key(item):
             group = item[0]
-            for i, prefix in enumerate(verification_prefixes):
-                if group == prefix or group.startswith(prefix):
-                    return (i, group)
-            return (len(verification_prefixes), group)
+            if group in group_order:
+                return (group_order.index(group), group)
+            return (len(group_order), group)
 
         for group, plot_files in sorted(ver_plot_groups.items(), key=_plot_sort_key):
             # Keep the section title with its first figure in PDF output.
@@ -189,7 +252,7 @@ def generate_report(build_dir, output_dir, config=None, html_styling=False):
         "*This report was automatically generated by the SEA-Stack verification test suite.*"
     )
 
-    return "\n".join(content), ver_status
+    return "\n".join(content), ver_status, problems
 
 
 def main():
@@ -232,7 +295,7 @@ def main():
 
     if not args.quiet:
         print("Generating verification report...")
-    markdown, ver_status = generate_report(args.build_dir, output_dir, config=config)
+    markdown, ver_status, problems = generate_report(args.build_dir, output_dir, config=config)
 
     md_file = output_dir / "verification_report.md"
     with open(md_file, "w", encoding="utf-8") as f:
@@ -252,15 +315,12 @@ def main():
             ),
         )
 
-    if args.exit_on_failure:
-        all_statuses = [p.get("status", "UNKNOWN") for p in ver_status.values()]
-        if "FAIL" in all_statuses:
-            failed = [n for n, p in ver_status.items() if p.get("status") == "FAIL"]
-            print(f"\nFAILED verification tests ({len(failed)}):")
-            for name in failed:
-                print(f"  - {name}")
-            sys.exit(1)
-
+    if args.exit_on_failure and problems:
+        # The same checks as the summary's outcome (gate_problems).
+        print(f"\nFAILED: verification results incomplete or invalid ({len(problems)}):")
+        for problem in problems:
+            print(f"  - {problem}")
+        sys.exit(1)
 
 if __name__ == "__main__":
     main()

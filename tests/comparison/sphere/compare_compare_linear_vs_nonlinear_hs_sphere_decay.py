@@ -4,6 +4,12 @@ Comparison script: linear vs nonlinear hydrostatics on sphere free decay.
 
 Compares heave displacement from equilibrium between linear and nonlinear
 hydrostatic methods for 1 m and 5 m drop amplitudes. Generates two plots only.
+Informational (INFO); a missing or invalid result is a FAIL.
+
+Comparison window: the whole run. The generator
+(test_compare_linear_vs_nonlinear_hs_sphere_decay.cpp:41, 67-71, 149) steps
+dt = 0.005 s while t <= GetSimDuration(30, 60) and records each step, so the
+records start at t = dt.
 """
 
 import sys
@@ -12,24 +18,21 @@ from pathlib import Path
 sys.path.append(str(Path(__file__).parent.parent / "utilities"))
 from compare_template_internal import (
     compute_norms,
+    draw_plots,
+    load_history,
     plot_comparison,
-    write_comparison_status,
+    status_verdict,
+    step_loop_window,
 )
-
-import numpy as np
+from comparison_verdict import ComparisonInputError, align_window, sim_duration
 
 TEST_NAME = "compare_linear_vs_nonlinear_hs_sphere_decay"
+TIME_STEP = 0.005  # s, test_compare_linear_vs_nonlinear_hs_sphere_decay.cpp:41, 82
 
 AMPLITUDES = [
     {"tag": "amp1m", "title": "1 m drop"},
     {"tag": "amp5m", "title": "5 m drop"},
 ]
-
-
-def load_signal(path):
-    """Load a 2-column text file (time, signal), skipping comment lines."""
-    data = np.loadtxt(path, comments="#")
-    return data[:, 0], data[:, 1]
 
 
 def main():
@@ -39,44 +42,45 @@ def main():
 
     base_dir = Path(sys.argv[1])
     output_dir = base_dir
+    duration = sim_duration(30.0, 60.0)  # test_compare_linear_vs_nonlinear_hs_sphere_decay.cpp:149
 
-    all_metrics = {}
+    verdict = status_verdict(output_dir, TEST_NAME, informational=True)
+    curves = []
     for amp in AMPLITUDES:
         tag = amp["tag"]
-        file_a = base_dir / f"{tag}_linear_heave.txt"
-        file_b = base_dir / f"{tag}_nonlinear_heave.txt"
-
-        if not file_a.exists() or not file_b.exists():
-            print(f"Missing result files for {tag}: {file_a} / {file_b}")
+        try:
+            time_a, signal_a = load_history(base_dir / f"{tag}_linear_heave.txt", f"{tag} linear heave")
+            time_b, signal_b = load_history(base_dir / f"{tag}_nonlinear_heave.txt", f"{tag} nonlinear heave")
+            window = step_loop_window(time_a, TIME_STEP, duration, TIME_STEP, f"{tag} linear heave")
+            _, a, b = align_window(time_a, signal_a, time_b, signal_b, window, f"{tag}: linear vs nonlinear")
+        except ComparisonInputError as e:
+            verdict.fail(str(e))
             continue
 
-        time_a, signal_a = load_signal(str(file_a))
-        time_b, signal_b = load_signal(str(file_b))
-
-        min_len = min(len(time_a), len(time_b))
-        time_a, signal_a = time_a[:min_len], signal_a[:min_len]
-        time_b, signal_b = time_b[:min_len], signal_b[:min_len]
-
-        l2, linf = compute_norms(signal_a, signal_b, skip_time=0.0)
-        all_metrics[f"{tag}_heave_l2"] = float(l2)
-        all_metrics[f"{tag}_heave_linf"] = float(linf)
-
-        plot_path = output_dir / "plots" / f"{tag}_heave_comparison.png"
-        plot_comparison(
-            time_a,
-            signal_a,
-            signal_b,
-            label_a="Linear",
-            label_b="Nonlinear",
-            title=f"{TEST_NAME}: Heave ({amp['title']})",
-            y_label="Heave displacement from equilibrium (m)",
-            output_path=plot_path,
-        )
-
+        l2, linf = compute_norms(a, b)
+        verdict.info(f"{tag}_heave_l2", l2)
+        verdict.info(f"{tag}_heave_linf", linf)
+        curves.append((amp, time_a, signal_a, signal_b))
         print(f"  {tag}: L2={l2:.4e}, Linf={linf:.4e}")
 
-    write_comparison_status(str(output_dir), TEST_NAME, all_metrics, passed=None)
+    code = verdict.finish()
+
+    def plots():
+        for amp, time_a, signal_a, signal_b in curves:
+            plot_comparison(
+                time_a,
+                signal_a,
+                signal_b,
+                label_a="Linear",
+                label_b="Nonlinear",
+                title=f"{TEST_NAME}: Heave ({amp['title']})",
+                y_label="Heave displacement from equilibrium (m)",
+                output_path=output_dir / "plots" / f"{amp['tag']}_heave_comparison.png",
+            )
+
+    draw_plots(plots)
     print(f"\nComparison complete. Status written to {output_dir}")
+    sys.exit(code)
 
 
 if __name__ == "__main__":

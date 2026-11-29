@@ -3,6 +3,15 @@
 Sphere Decay Multi-Code Verification -- compare SEA-Stack heave decay against
 multiple reference codes (ProteusDS, InWave, Marin, NREL CFD, WavEC).
 
+Every reference listed in REFERENCE_SOURCES is required; a missing or invalid
+one is a FAIL.
+
+Comparison window: COMPARISON_WINDOW, from the first recorded step
+(dt = 0.015 s) to 40 s, the end of the short run GetSimDuration(40, 100)
+(test_sphere_decay_multicode.cpp:44-46, 69-72) and of the reference records.
+Both histories are interpolated linearly onto a uniform grid of
+min(reference samples, SEA-Stack samples) points spanning the window.
+
 Usage (called automatically by CTest):
     python compare_sphere_decay_multicode.py <normalized_dir> <results_file>
 """
@@ -13,9 +22,11 @@ from pathlib import Path
 
 # Import compare_template before numpy so missing deps exit 77 (CTest skip), not 1.
 sys.path.append(os.path.join(os.path.dirname(__file__), '../../regression/utilities'))
-from compare_template import create_comparison_plot, write_status_file
+from compare_template import create_comparison_plot
 
 import numpy as np
+
+from comparison_verdict import ComparisonInputError, Verdict, align_window, history, require_file
 
 sys.path.append(os.path.join(os.path.dirname(__file__), '../../../data/verification'))
 from normalize_utils import load_and_normalize
@@ -23,6 +34,8 @@ from normalize_utils import load_and_normalize
 # Two-tier cross-code tolerances: PASS (tight) / WARN (loose) / FAIL (beyond loose).
 MULTICODE_TOL_PASS   = (5e-2, 1.0)
 MULTICODE_TOL_WARN   = (1e-1, 3.0)     # generous for nonlinear codes like Marin
+
+COMPARISON_WINDOW = (0.015, 40.0)  # s, see the module docstring
 
 # Source key (directory name) -> display label for plots
 CODE_DISPLAY_NAMES = {
@@ -51,32 +64,33 @@ def load_seastack(results_file):
     data/verification/sphere_decay_multicode/raw/hydrochrono/ — not the core
     regression `ss_ref_*.txt` pipeline).
     """
-    data = np.loadtxt(results_file, skiprows=1)
-    t, z = data[:, 0], data[:, 1]
+    require_file(results_file, "SEA-Stack result")
+    try:
+        data = np.loadtxt(results_file, skiprows=1, ndmin=2)
+    except ValueError as e:
+        raise ComparisonInputError(f"SEA-Stack result: cannot read {results_file} ({e})") from e
+    if data.shape[1] < 2:
+        raise ComparisonInputError(f"SEA-Stack result: {results_file} has fewer than 2 columns")
+    t, z = history(data[:, 0], data[:, 1], "SEA-Stack result")
     n_tail = max(1, len(z) // 10)
     eq_z = np.mean(z[-n_tail:])
     print(f"  SEA-Stack equilibrium estimate: {eq_z:.4f} m")
     return t, z - eq_z
 
 
-def load_reference(ref_file):
+def load_reference(ref_file, what):
     """Load normalized reference data via the normalization layer."""
-    t, cols, meta = load_and_normalize(ref_file)
-    assert meta['units'].startswith('s,'), f"Unexpected time unit in {ref_file}"
-    return t, cols[:, 0]
+    t, cols, meta = load_and_normalize(require_file(ref_file, what))
+    if not meta['units'].startswith('s,'):
+        raise ComparisonInputError(f"{what}: unexpected time unit in {ref_file}")
+    return history(t, cols[:, 0], what)
 
 
-def resample_to_common_grid(t_ref, y_ref, t_test, y_test):
-    """Interpolate both signals onto a common time grid."""
-    t_min = max(t_ref[0], t_test[0])
-    t_max = min(t_ref[-1], t_test[-1])
-    if t_max <= t_min:
-        return None, None, None
-    n_pts = min(len(t_ref), len(t_test))
-    t_common = np.linspace(t_min, t_max, n_pts)
-    y_ref_i = np.interp(t_common, t_ref, y_ref)
-    y_test_i = np.interp(t_common, t_test, y_test)
-    return t_common, y_ref_i, y_test_i
+def resample_on_window(t_ref, y_ref, t_test, y_test, window, what):
+    """Both signals on a uniform grid of min(len(t_ref), len(t_test)) points
+    spanning the declared window; each history must cover the window."""
+    t_common = np.linspace(window[0], window[1], min(len(t_ref), len(t_test)))
+    return align_window(t_ref, y_ref, t_test, y_test, window, what, grid=t_common)
 
 
 def main():
@@ -87,87 +101,73 @@ def main():
     normalized_dir = Path(sys.argv[1])
     results_file = Path(sys.argv[2])
     output_dir = results_file.parent / "plots"
-    output_dir.mkdir(parents=True, exist_ok=True)
+    verdict = Verdict("sphere_decay_multicode", results_file.parent / "sphere_decay_multicode.status.json")
 
-    t_test, y_test = load_seastack(results_file)
+    try:
+        t_test, y_test = load_seastack(results_file)
+    except ComparisonInputError as e:
+        verdict.fail(str(e))
+        sys.exit(verdict.finish())
     print(f"SEA-Stack data: {len(t_test)} points, t=[{t_test[0]:.2f}, {t_test[-1]:.2f}]")
 
-    worst_status = "PASS"
-    all_metrics = {}
     overlay_sources = {'SEA-Stack': (t_test, y_test)}
 
     for source_name, filename, tol_pass, tol_warn in REFERENCE_SOURCES:
         ref_file = normalized_dir / source_name / filename
-        if not ref_file.exists():
-            print(f"  {source_name}: reference file not found, skipping")
+        try:
+            t_ref, y_ref = load_reference(ref_file, f"{source_name} reference")
+            t_common, y_ref_i, y_test_i = resample_on_window(t_ref, y_ref, t_test, y_test, COMPARISON_WINDOW,
+                                                             source_name)
+        except ComparisonInputError as e:
+            verdict.fail(str(e))
             continue
-
-        t_ref, y_ref = load_reference(ref_file)
         print(f"  {source_name}: {len(t_ref)} points, t=[{t_ref[0]:.2f}, {t_ref[-1]:.2f}]")
-
         overlay_sources[source_name] = (t_ref, y_ref)
-
-        t_common, y_ref_i, y_test_i = resample_to_common_grid(t_ref, y_ref, t_test, y_test)
-        if t_common is None:
-            print(f"  {source_name}: no time overlap, skipping")
-            continue
 
         err = y_ref_i - y_test_i
         l2 = np.linalg.norm(err) / len(err)
         linf = np.linalg.norm(err, np.inf)
 
-        if l2 <= tol_pass[0] and linf <= tol_pass[1]:
-            status_str = "PASS"
-        elif l2 <= tol_warn[0] and linf <= tol_warn[1]:
-            status_str = "WARN"
-        else:
-            status_str = "FAIL"
+        # PASS within the tight limits, WARN within the loose ones, FAIL beyond.
+        verdict.compare(f"{source_name}_l2", float(l2), max_value=tol_warn[0], warn_max=tol_pass[0])
+        verdict.compare(f"{source_name}_linf", float(linf), max_value=tol_warn[1], warn_max=tol_pass[1])
         print(f"  {source_name}: L2={l2:.2e} (pass {tol_pass[0]:.0e} / warn {tol_warn[0]:.0e}), "
-              f"Linf={linf:.2e} (pass {tol_pass[1]:.0e} / warn {tol_warn[1]:.0e}) -> {status_str}")
+              f"Linf={linf:.2e} (pass {tol_pass[1]:.0e} / warn {tol_warn[1]:.0e})")
 
-        if status_str == "FAIL":
-            worst_status = "FAIL"
-        elif status_str == "WARN" and worst_status != "FAIL":
-            worst_status = "WARN"
+    code = verdict.finish()
 
-        all_metrics[f"{source_name}_l2"] = float(l2)
-        all_metrics[f"{source_name}_linf"] = float(linf)
-
-    # Use first available reference as primary; others as extra overlays
+    # Plots after the verdict: first available reference as primary; others as extra overlays
     ref_sources = [(s[0], s[1]) for s in REFERENCE_SOURCES if s[0] in overlay_sources]
     if ref_sources:
         primary_source = ref_sources[0][0]
         t_ref, y_ref = overlay_sources[primary_source]
-        t_c, y_ref_i, y_test_i = resample_to_common_grid(t_ref, y_ref, t_test, y_test)
-        if t_c is not None:
+        try:
+            output_dir.mkdir(parents=True, exist_ok=True)
+            t_c, y_ref_i, y_test_i = resample_on_window(t_ref, y_ref, t_test, y_test, COMPARISON_WINDOW,
+                                                        primary_source)
             ref_data  = np.column_stack([t_c, y_ref_i])
             test_data = np.column_stack([t_c, y_test_i])
             extra = {}
             for name, (t_src, y_src) in overlay_sources.items():
                 if name in ('SEA-Stack', primary_source):
                     continue
-                tc, yi, _ = resample_to_common_grid(t_src, y_src, t_test, y_test)
-                if tc is not None:
-                    display = CODE_DISPLAY_NAMES.get(name, name.replace('_', ' ').title())
-                    extra[display] = np.column_stack([tc, yi])
-            try:
-                create_comparison_plot(
-                    ref_data, test_data,
-                    test_name="Sphere Decay Verification - Multicode",
-                    output_dir=str(output_dir),
-                    ref_file_path=str(normalized_dir),
-                    test_file_path=str(results_file.parent),
-                    y_label="Heave displacement from equilibrium (m)",
-                    ref_label=CODE_DISPLAY_NAMES.get(primary_source, primary_source.replace('_', ' ').title()),
-                    extra_sources=extra if extra else None,
-                )
-            except Exception as e:
-                print(f"  Warning: comparison plot failed: {e}")
+                tc, yi, _ = resample_on_window(t_src, y_src, t_test, y_test, COMPARISON_WINDOW, name)
+                display = CODE_DISPLAY_NAMES.get(name, name.replace('_', ' ').title())
+                extra[display] = np.column_stack([tc, yi])
+            create_comparison_plot(
+                ref_data, test_data,
+                test_name="Sphere Decay Verification - Multicode",
+                output_dir=str(output_dir),
+                ref_file_path=str(normalized_dir),
+                test_file_path=str(results_file.parent),
+                y_label="Heave displacement from equilibrium (m)",
+                ref_label=CODE_DISPLAY_NAMES.get(primary_source, primary_source.replace('_', ' ').title()),
+                extra_sources=extra if extra else None,
+            )
+        except Exception as e:
+            print(f"  Warning: comparison plot failed ({e}); the verdict above stands")
 
-    write_status_file(str(results_file.parent), "sphere_decay_multicode", worst_status, all_metrics)
-
-    print(f"\nOverall: {worst_status}")
-    sys.exit(1 if worst_status == "FAIL" else 0)
+    sys.exit(code)
 
 
 if __name__ == '__main__':

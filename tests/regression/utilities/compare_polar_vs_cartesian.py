@@ -3,6 +3,8 @@
 Compare kPolar vs kCartesian excitation interpolation for regular-wave regression cases.
 
 Reports L2 and L-infinity norms between polar and cartesian results for all 27 cases.
+A maintenance utility, not a registered test: it exits 1 unless all 27 cases
+and their references are present and pass.
 Also reports polar vs reference and cartesian vs reference to confirm pass status.
 
 Usage:
@@ -19,16 +21,8 @@ import sys
 import numpy as np
 from pathlib import Path
 
-def clip_to_common_time(ref_data, test_data):
-    """Clip both datasets to their overlapping time range."""
-    t_start = max(ref_data[0, 0], test_data[0, 0])
-    t_end = min(ref_data[-1, 0], test_data[-1, 0])
-    if t_end <= t_start:
-        return ref_data, test_data
-    ref_mask = (ref_data[:, 0] >= t_start) & (ref_data[:, 0] <= t_end)
-    test_mask = (test_data[:, 0] >= t_start) & (test_data[:, 0] <= t_end)
-    return ref_data[ref_mask], test_data[test_mask]
-
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from sampled_history import validate_same_times  # noqa: E402
 
 def find_data_start(filename):
     """Return line index where numeric data starts."""
@@ -49,20 +43,27 @@ def load_data(fpath):
 
 
 def compute_norms(ref_data, test_data, ncols=1):
-    """Compute L2 and L-inf per column. ref_data and test_data have time in col 0."""
-    ref_clip, test_clip = clip_to_common_time(ref_data, test_data)
-    nval = test_clip.shape[0]
-    x = np.linspace(test_clip[0, 0], test_clip[-1, 0], nval)
-    norms = []
-    for c in range(1, min(ncols + 1, ref_clip.shape[1], test_clip.shape[1])):
-        y1 = np.interp(x, ref_clip[:, 0], ref_clip[:, c])
-        y2 = np.interp(x, test_clip[:, 0], test_clip[:, c])
-        yd = y1 - y2
-        n1 = np.linalg.norm(yd) / nval
-        n2 = np.linalg.norm(yd, np.inf)
-        norms.append((n1, n2))
-    return norms
+    """L2 (RMS-like, as before) and L-inf of each value column on the samples.
 
+    Both histories must have the same samples at the same times, finite, with
+    at least `ncols` value columns (deterministic regression: no clipping to
+    the overlap and no interpolation). Raises ValueError otherwise.
+    """
+    ref_data, test_data = np.atleast_2d(ref_data), np.atleast_2d(test_data)
+    if min(ref_data.shape[1], test_data.shape[1]) < ncols + 1:
+        raise ValueError(f"expected {ncols} value column(s)")
+    if not (np.isfinite(ref_data).all() and np.isfinite(test_data).all()):
+        raise ValueError("non-finite time or value")
+    validate_same_times(ref_data[:, 0], test_data[:, 0])
+    if ref_data.shape[0] < 2:
+        raise ValueError("a history needs at least two samples")
+    if not (np.diff(ref_data[:, 0]) > 0).all():
+        raise ValueError("times must increase from sample to sample")
+    norms = []
+    for c in range(1, ncols + 1):
+        yd = ref_data[:, c] - test_data[:, c]
+        norms.append((np.linalg.norm(yd) / yd.size, np.linalg.norm(yd, np.inf)))
+    return norms
 
 def main():
     if len(sys.argv) != 4:
@@ -101,14 +102,14 @@ def main():
         passed_pc = l2_pc <= pass_criteria[0] and linf_pc <= pass_criteria[1]
 
         # Polar vs reference
-        passed_polar = True
+        passed_polar = False  # without a reference this is not a pass
         if ref_data is not None:
             norms_pr = compute_norms(ref_data, polar_data, 1)
             l2_pr, linf_pr = norms_pr[0]
             passed_polar = l2_pr <= pass_criteria[0] and linf_pr <= pass_criteria[1]
 
         # Cartesian vs reference
-        passed_cart = True
+        passed_cart = False  # without a reference this is not a pass
         if ref_data is not None:
             norms_cr = compute_norms(ref_data, cart_data, 1)
             l2_cr, linf_cr = norms_cr[0]
@@ -139,8 +140,8 @@ def main():
         l2_pc, linf_pc = norms_pc[0]
         passed_pc = l2_pc <= pass_criteria[0] and linf_pc <= pass_criteria[1]
 
-        passed_polar = True
-        passed_cart = True
+        passed_polar = False  # without a reference this is not a pass
+        passed_cart = False  # without a reference this is not a pass
         if ref_data is not None:
             norms_pr = compute_norms(ref_data, polar_data, 1)
             norms_cr = compute_norms(ref_data, cart_data, 1)
@@ -174,8 +175,8 @@ def main():
         linf_pc = max(n[1] for n in norms_pc)
         passed_pc = l2_pc <= pass_criteria[0] and linf_pc <= pass_criteria[1]
 
-        passed_polar = True
-        passed_cart = True
+        passed_polar = False  # without a reference this is not a pass
+        passed_cart = False  # without a reference this is not a pass
         if ref_data is not None:
             norms_pr = compute_norms(ref_data, polar_data, 3)
             norms_cr = compute_norms(ref_data, cart_data, 3)
@@ -235,6 +236,12 @@ def main():
     else:
         print("\nCONCLUSION: Neither passes all cases (unexpected).")
 
+    # Every one of the 27 cases (10 sphere, 16 OSWEC, 1 RM3) must have been
+    # compared; a missing results pair or reference is a failure, not a skip.
+    expected_cases = 27
+    if n != expected_cases:
+        print(f"\nFAILED: {n} of {expected_cases} cases compared (missing results files)")
+        sys.exit(1)
     sys.exit(0 if n_pr == n and n_cr == n else 1)
 
 

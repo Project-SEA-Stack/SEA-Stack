@@ -26,6 +26,8 @@ except ImportError:
     sys.exit("Regression comparison requires NumPy in the configured Python interpreter.")
 
 from sampled_history import channel_errors, load_pair
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "utilities"))
+from comparison_verdict import Verdict  # noqa: E402
 
 try:
     import matplotlib.pyplot as plt
@@ -290,27 +292,25 @@ def run_comparison(ref_file, test_file, test_name=None, y_label="Value",
         absolute error, passed). Without criteria, return the two legacy metrics.
     """
     print(f"Comparing: {ref_file} vs {test_file}")
+    if grid is None or not pass_criteria or not status_name:
+        # Deterministic regression compares the declared grid exactly (no
+        # interpolation) and always records a verdict.
+        raise ValueError("run_comparison requires grid=HistoryGrid(...), pass_criteria and status_name")
+    verdict = Verdict(status_name, Path(test_file).parent / f"{status_name}.status.json")
+    if note:
+        verdict.note(note)
 
     # Load data with error handling
     try:
         refData, testData = load_pair(ref_file, test_file)
         run_samples = len(testData)
-        if grid is not None:
-            testData = grid.reference_window(refData, testData)
+        testData = grid.reference_window(refData, testData)
+        if refData.shape[1] < 2:
+            raise ValueError("Data files must have at least 2 columns (time and value)")
     except (OSError, IOError, ValueError) as e:
         print(f"Error loading data files: {e}")
-        if status_name:
-            write_status_file(Path(test_file).parent, status_name, "FAIL", note=str(e))
-        sys.exit(1)
-    
-    # Validate data
-    if refData.size == 0 or testData.size == 0:
-        print("Error: One or both data files are empty")
-        sys.exit(1)
-    
-    if refData.shape[1] < 2 or testData.shape[1] < 2:
-        print("Error: Data files must have at least 2 columns (time and value)")
-        sys.exit(1)
+        verdict.fail(str(e))
+        sys.exit(verdict.finish())
 
     print(f"Reference data shape: {refData.shape}")
     print(f"Test data shape: {testData.shape}")
@@ -336,49 +336,46 @@ def run_comparison(ref_file, test_file, test_name=None, y_label="Value",
         except Exception:
             return str(path)
     
-    rms = None
-    if grid is not None:
-        rms, maximum = channel_errors(refData[:, 1], testData[:, 1])
+    # Verdict first, then the plot: a plotting problem cannot change it.
+    l2_threshold, linf_threshold = pass_criteria
+    rms_limit = l2_threshold * np.sqrt(grid.short_samples)
     try:
-        n1, n2 = create_comparison_plot(
-            refData, testData, test_name, plots_dir, 
-            ref_file_path=rel_to_root(ref_file), 
+        rms, maximum = channel_errors(refData[:, 1], testData[:, 1])
+    except FloatingPointError as e:
+        verdict.fail(f"error metrics overflow: {e}")
+        sys.exit(verdict.finish())
+    verdict.compare("rms", rms, max_value=rms_limit)
+    verdict.compare("max_abs", maximum, max_value=linf_threshold)
+    for name, value in (("units", extract_units_from_label(y_label)), ("rms_limit", rms_limit),
+                        ("max_limit", linf_threshold), ("run_samples", run_samples),
+                        ("compared_samples", grid.short_samples)):
+        verdict.info(name, value)
+    passed = verdict.finish() == 0
+    print(f"{verdict.status}: RMS {rms:.6g}, maximum {maximum:.6g} {verdict.metrics['units']}")
+    try:
+        create_comparison_plot(
+            refData, testData, test_name, plots_dir,
+            ref_file_path=rel_to_root(ref_file),
             test_file_path=rel_to_root(test_file),
             executable_path=rel_to_root(str(executable_path)) if executable_path else None,
             y_label=y_label,
             executable_patterns=executable_patterns, rms=rms
         )
     except Exception as e:
-        print(f"Error creating comparison plot: {e}")
-        sys.exit(1)
-    
-    # Check pass/fail criteria if provided
-    if pass_criteria:
-        l2_threshold, linf_threshold = pass_criteria
-        if grid is not None:
-            rms_limit = l2_threshold * np.sqrt(grid.short_samples)
-            metrics = {"rms": rms, "max_abs": maximum, "units": extract_units_from_label(y_label),
-                       "rms_limit": rms_limit, "max_limit": linf_threshold,
-                       "run_samples": run_samples, "compared_samples": grid.short_samples}
-            passed = bool(rms <= rms_limit and maximum <= linf_threshold)
-            status = "PASS" if passed else "FAIL"
-            write_status_file(test_file_path.parent, status_name, status, metrics, note)
-            print(f"{status}: RMS {rms:.6g}, maximum {maximum:.6g} {metrics['units']}")
-            return rms, maximum, passed
-        metrics = {"l2_norm": n1, "linf_norm": n2}
-        sname = status_name if status_name else test_name.lower().replace(' ', '_').replace('-', '_')
-        if (n1 > l2_threshold or n2 > linf_threshold):
-            print(f"TEST FAILED - L2 Norm: {n1:.2e}, L-infinity Norm: {n2:.2e}")
-            write_status_file(test_file_path.parent, sname, "FAIL", metrics)
-            return n1, n2, False
-        else:
-            print(f"TEST PASSED - L2 Norm: {n1:.2e}, L-infinity Norm: {n2:.2e}")
-            write_status_file(test_file_path.parent, sname, "PASS", metrics)
-            return n1, n2, True
-    
-    return n1, n2
+        print(f"Warning: comparison plot not drawn ({e}); the verdict above stands")
+    return rms, maximum, passed
 
 def run_multi_column_comparison(ref_file, test_file, test_configs, executable_patterns=None, pass_criteria=None):
+    """Not supported: interpolates instead of checking the declared grid.
+
+    Regression scripts use run_comparison with a HistoryGrid, one column at a time.
+    """
+    raise NotImplementedError("run_multi_column_comparison interpolates histories; use run_comparison with a "
+                              "HistoryGrid for each column")
+
+
+def _legacy_run_multi_column_comparison(ref_file, test_file, test_configs, executable_patterns=None,
+                                        pass_criteria=None):
     """
     Run comparison for multiple columns of data, generating separate plots for each
     

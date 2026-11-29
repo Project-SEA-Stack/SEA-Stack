@@ -95,16 +95,17 @@ def load_series(
     return t, y
 
 
-def interpolate_to_reference(t_ref: np.ndarray, y_ref: np.ndarray, t_sim: np.ndarray, y_sim: np.ndarray):
-    y_sim_interp = np.interp(t_ref, t_sim, y_sim)
-    return t_ref, y_ref, y_sim_interp
+def _add_utility_paths() -> None:
+    """comparison_verdict and sampled_history: tests/utilities in the package, or the source tree."""
+    here = Path(__file__).resolve().parent
+    for cand in (here / "utilities", here.parents[1] / "utilities", here.parent / "utilities"):
+        if cand.is_dir() and str(cand) not in sys.path:
+            sys.path.insert(0, str(cand))
 
 
-def rms_relative_error(ref: np.ndarray, pred: np.ndarray) -> float:
-    ref_rms = float(np.sqrt(np.mean(np.square(ref))))
-    if ref_rms == 0.0:
-        return float(np.sqrt(np.mean(np.square(pred))))
-    return float(np.sqrt(np.mean(np.square(pred - ref))) / ref_rms)
+# The RMS relative error rule lives in rms_metric.py (installed beside this script).
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from rms_metric import rms_relative_error  # noqa: E402
 
 
 def render_plot(
@@ -197,11 +198,27 @@ def main() -> int:
         npz_val_key=args.sim_npz_val_key,
     )
 
-    # Compare
-    t_cmp, ref_cmp, sim_cmp = interpolate_to_reference(t_ref, y_ref, t_sim, y_sim)
-    rms_rel = rms_relative_error(ref_cmp, sim_cmp)
-    status = "PASS" if rms_rel <= args.tol else "FAIL"
-    print(f"{status} | N={len(t_cmp)} | RMSrel={rms_rel:.6f} | tol={args.tol:.6f}")
+    # Compare: deterministic regression, the reference's samples at the same
+    # times (no interpolation); the verdict is recorded before plotting.
+    _add_utility_paths()
+    from comparison_verdict import Verdict, history  # noqa: E402
+    from sampled_history import validate_same_times  # noqa: E402
+
+    verdict = Verdict(args.title or "comparison", outdir / "comparison.status.json")
+    try:
+        t_ref, y_ref = history(t_ref, y_ref, "reference")
+        t_sim, y_sim = history(t_sim, y_sim, "simulation")
+        validate_same_times(t_ref, t_sim)
+        if t_ref.size < 2:
+            raise ValueError(f"{t_ref.size} sample(s); a history needs at least two")
+        rms_rel = rms_relative_error(y_ref, y_sim)
+        verdict.compare("RMSrel", rms_rel, max_value=args.tol)
+        print(f"{verdict.status} | N={len(t_ref)} | RMSrel={rms_rel:.6f} | tol={args.tol:.6f}")
+    except ValueError as error:
+        verdict.fail(str(error))
+    code = verdict.finish()
+    if code != 0:
+        return code
 
     # Plot using the standard regression template (sibling compare_template.py in
     # run_seastack/ source and in flat packaged tests/).
@@ -215,9 +232,7 @@ def main() -> int:
         sys.path.insert(0, str(template_dir))
         from compare_template import create_comparison_plot  # type: ignore
 
-        # Build ref/test arrays on a consistent timebase for the template
-        ref_on_sim = np.interp(t_sim, t_ref, y_ref)
-        ref_data = np.column_stack((t_sim, ref_on_sim))
+        ref_data = np.column_stack((t_ref, y_ref))
         sim_data = np.column_stack((t_sim, y_sim))
 
         create_comparison_plot(
@@ -231,12 +246,16 @@ def main() -> int:
             y_label=args.ylabel,
             executable_patterns=None,
         )
-    except Exception as e:
-        # Fallback minimal plot
-        out_path = render_plot(t_ref, y_ref, t_sim, y_sim, outdir, args.title, args.ylabel, args.show)
-        print(f"Template plot failed: {e}. Fallback saved: {out_path}")
+    except (Exception, SystemExit) as e:  # compare_template exits when matplotlib is missing
+        # Fallback minimal plot. A plot is not part of the verdict: a plot
+        # failure is reported and the exit code stays the verdict's.
+        try:
+            out_path = render_plot(t_ref, y_ref, t_sim, y_sim, outdir, args.title, args.ylabel, args.show)
+            print(f"Template plot failed: {e}. Fallback saved: {out_path}")
+        except (Exception, SystemExit) as fallback_error:
+            print(f"WARNING: no plot written ({e}; fallback: {fallback_error})", file=sys.stderr)
 
-    return 0 if status == "PASS" else 1
+    return code
 
 
 if __name__ == "__main__":

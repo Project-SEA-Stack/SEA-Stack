@@ -15,8 +15,10 @@ import os
 from pathlib import Path
 
 sys.path.append(str(Path(__file__).parent.parent / "utilities"))
-from compare_template import create_comparison_plot, format_path, write_status_file
+from compare_template import create_comparison_plot, format_path
 from sampled_history import channel_errors, validate_grid
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "utilities"))
+from comparison_verdict import Verdict  # noqa: E402
 
 import numpy as np
 
@@ -50,14 +52,17 @@ if __name__ == '__main__':
     # Load the results file (columns: time, heave_spectrum, heave_eta, diff)
     # Skip header lines (title + separator)
     long_run = os.environ.get("SEASTACK_LONG_TESTS") in ("1", "true", "TRUE", "ON")
+    verdict = Verdict("sphere_irreg_waves_eta_consistency",
+                      test_file_path.parent / "sphere_irreg_waves_eta_consistency.status.json")
     try:
         data = np.loadtxt(fname_rst, skiprows=2, ndmin=2)
         # This exporter labels its first post-step displacement t=0.
         validate_grid(data, samples=8000 if long_run else 4000,
                       columns=4, first_time=0.0, interval=0.015)
     except (OSError, ValueError) as error:
-        write_status_file(test_file_path.parent, "sphere_irreg_waves_eta_consistency", "FAIL", note=str(error))
-        sys.exit(str(error))
+        print(error, file=sys.stderr)
+        verdict.fail(str(error))
+        sys.exit(verdict.finish())
     
     # Extract columns as ref (spectrum) and test (eta) data for comparison
     ref_data = np.column_stack((data[:, 0], data[:, 1]))   # time, spectrum
@@ -65,28 +70,24 @@ if __name__ == '__main__':
     
     print(f"Loaded {len(data)} data points")
 
-    # Generate comparison plot using standard template
     rms, channel_max = channel_errors(data[:, 1], data[:, 2])
-    create_comparison_plot(
-        ref_data, test_data, test_name, plots_dir,
-        ref_file_path=format_path(fname_rst),
-        test_file_path=format_path(fname_rst),
-        y_label=y_label, rms=rms
-    )
-
-    # Check pass/fail
     max_diff = np.max(np.abs(data[:, 3]))
+    for name, value in (("rms_m", rms), ("channel_max_m", channel_max), ("reported_max_m", max_diff),
+                        ("samples", len(data))):
+        verdict.info(name, value)
     # The two heave columns are printed to eight decimal places. Keep the
     # unrounded-difference check as well as checking the exported displacements.
-    passed = max_diff < tolerance and channel_max <= tolerance + 1e-8
-    metrics = {"rms_m": rms, "channel_max_m": channel_max, "reported_max_m": max_diff,
-               "samples": len(data)}
-    
-    if passed:
-        print(f"TEST PASSED - Max difference: {max_diff:.2e}, Tolerance: {tolerance:.2e}")
-        write_status_file(test_file_path.parent, "sphere_irreg_waves_eta_consistency", "PASS", metrics)
-    else:
-        print(f"TEST FAILED - Max difference: {max_diff:.2e} exceeds tolerance: {tolerance:.2e}")
-        write_status_file(test_file_path.parent, "sphere_irreg_waves_eta_consistency", "FAIL", metrics)
-    
-    sys.exit(0 if passed else 1)
+    verdict.require(max_diff < tolerance, "reported_max_m < 1e-6")
+    verdict.require(channel_max <= tolerance + 1e-8, "channel_max_m <= 1e-6 + 1e-8")
+    code = verdict.finish()
+    print(f"Max difference: {max_diff:.2e}, tolerance: {tolerance:.2e}")
+    try:
+        create_comparison_plot(
+            ref_data, test_data, test_name, plots_dir,
+            ref_file_path=format_path(fname_rst),
+            test_file_path=format_path(fname_rst),
+            y_label=y_label, rms=rms
+        )
+    except Exception as error:
+        print(f"Warning: comparison plot not drawn ({error}); the verdict above stands")
+    sys.exit(code)

@@ -7,8 +7,13 @@ Compares:
   1. Eta reconstruction (primary): DFT eta vs convolution eta (original)
   2. Body response (secondary): DFT heave vs convolution heave
 
-This is a non-gating (INFO/WARN) comparison.  Thresholds are documented
-as engineering guidelines but do not fail CI.
+This is a non-gating (WARN) comparison.  Thresholds are documented
+as engineering guidelines; exceeding one gives WARN, not FAIL. Missing or
+invalid results, and non-finite metrics, are a FAIL.
+
+Comparison window: SKIP_TIME to the end of the run. The generator
+(test_compare_eta_dft_vs_convolution_sphere_irreg.cpp:39, 133, 194, 253)
+steps kDt = 0.015 s while t <= GetSimDuration(300, 600) and records each step.
 """
 
 import sys
@@ -17,13 +22,18 @@ from pathlib import Path
 sys.path.append(str(Path(__file__).parent.parent / "utilities"))
 from compare_template_internal import (
     compute_norms,
-    write_comparison_status,
+    draw_plots,
+    load_history,
     plot_comparison,
+    status_verdict,
+    step_loop_window,
 )
+from comparison_verdict import ComparisonInputError, align_window, sim_duration
 
 import numpy as np
 
 SKIP_TIME = 60.0
+TIME_STEP = 0.015  # s, kDt in test_compare_eta_dft_vs_convolution_sphere_irreg.cpp:39
 TEST_NAME = "compare_eta_dft_vs_convolution_sphere_irreg"
 
 # Engineering guideline thresholds (non-gating).
@@ -34,12 +44,6 @@ ETA_LINF_GUIDELINE = 0.10   # m
 ETA_RMS_RATIO_MIN  = 0.95   # late/early ratio
 HEAVE_L2_GUIDELINE   = 0.05  # m
 HEAVE_LINF_GUIDELINE = 0.25  # m
-
-
-def load_signal(path):
-    """Load a two-column text file (time, value) with # comments."""
-    data = np.loadtxt(str(path), comments='#')
-    return data[:, 0], data[:, 1]
 
 
 def rms_in_window(time, signal, t_lo, t_hi):
@@ -60,95 +64,78 @@ def main():
     conv_heave_file = base_dir / "convolution.txt"
     dft_heave_file  = base_dir / "dft.txt"
 
-    for f in [conv_eta_file, dft_eta_file, conv_heave_file, dft_heave_file]:
-        if not f.exists():
-            print(f"Missing result file: {f}")
-            sys.exit(1)
-
     output_dir = base_dir
-    all_metrics = {}
+    duration = sim_duration(300.0, 600.0)  # test_compare_eta_dft_vs_convolution_sphere_irreg.cpp:253
+    # Guideline checks: WARN above a guideline, never FAIL on a finite value.
+    verdict = status_verdict(output_dir, TEST_NAME, informational=True)
+    try:
+        # ── 1. Eta reconstruction comparison (primary) ───────────────────
+        print("\n--- Eta reconstruction: convolution vs DFT ---")
+        t_conv_eta, conv_eta = load_history(conv_eta_file, "convolution eta")
+        t_dft_eta, dft_eta = load_history(dft_eta_file, "DFT eta")
+        window = step_loop_window(t_conv_eta, SKIP_TIME, duration, TIME_STEP, "convolution eta")
+        t_eta, conv_eta_w, dft_eta_w = align_window(t_conv_eta, conv_eta, t_dft_eta, dft_eta, window,
+                                                    "eta: convolution vs DFT")
 
-    # ── 1. Eta reconstruction comparison (primary) ───────────────────
-    print("\n--- Eta reconstruction: convolution vs DFT ---")
-    t_conv_eta, conv_eta = load_signal(str(conv_eta_file))
-    t_dft_eta, dft_eta   = load_signal(str(dft_eta_file))
+        eta_l2, eta_linf = compute_norms(conv_eta_w, dft_eta_w)
+        verdict.compare("eta_l2", eta_l2, warn_max=ETA_L2_GUIDELINE)
+        verdict.compare("eta_linf", eta_linf, warn_max=ETA_LINF_GUIDELINE)
+        print(f"  Eta: L2={eta_l2:.2e} (guideline {ETA_L2_GUIDELINE}), "
+              f"Linf={eta_linf:.2e} (guideline {ETA_LINF_GUIDELINE})")
 
-    min_len = min(len(t_conv_eta), len(t_dft_eta))
-    t_conv_eta, conv_eta = t_conv_eta[:min_len], conv_eta[:min_len]
-    t_dft_eta, dft_eta   = t_dft_eta[:min_len], dft_eta[:min_len]
+        # RMS ratio: detect amplitude decay over time. The late window ends at
+        # the last compared sample (the end of the declared window).
+        t_max = t_eta[-1]
+        early_lo, early_hi = SKIP_TIME, min(SKIP_TIME + 60.0, t_max)
+        late_lo, late_hi   = max(t_max - 60.0, SKIP_TIME + 60.0), t_max
 
-    eta_l2, eta_linf = compute_norms(
-        conv_eta, dft_eta, skip_time=SKIP_TIME, time=t_conv_eta)
+        rms_early = rms_in_window(t_dft_eta, dft_eta, early_lo, early_hi)
+        rms_late  = rms_in_window(t_dft_eta, dft_eta, late_lo, late_hi)
+        rms_ratio = rms_late / rms_early if rms_early > 1e-10 else float('nan')
+        verdict.compare("eta_rms_ratio_late_over_early", rms_ratio, warn_min=ETA_RMS_RATIO_MIN)
+        print(f"  Eta RMS ratio (late/early): {rms_ratio:.3f} "
+              f"(guideline > {ETA_RMS_RATIO_MIN})")
 
-    all_metrics["eta_l2"]   = float(eta_l2)
-    all_metrics["eta_linf"] = float(eta_linf)
+        # ── 2. Body response comparison (secondary) ─────────────────────
+        print("\n--- Heave response: convolution vs DFT ---")
+        t_conv_h, conv_h = load_history(conv_heave_file, "convolution heave")
+        t_dft_h, dft_h = load_history(dft_heave_file, "DFT heave")
+        window_h = step_loop_window(t_conv_h, SKIP_TIME, duration, TIME_STEP, "convolution heave")
+        _, conv_h_w, dft_h_w = align_window(t_conv_h, conv_h, t_dft_h, dft_h, window_h,
+                                            "heave: convolution vs DFT")
 
-    eta_warn = (eta_l2 > ETA_L2_GUIDELINE or eta_linf > ETA_LINF_GUIDELINE)
-    eta_tag = "WARN" if eta_warn else "OK"
-    print(f"  Eta: L2={eta_l2:.2e} (guideline {ETA_L2_GUIDELINE}), "
-          f"Linf={eta_linf:.2e} (guideline {ETA_LINF_GUIDELINE}) [{eta_tag}]")
+        heave_l2, heave_linf = compute_norms(conv_h_w, dft_h_w)
+        verdict.compare("heave_l2", heave_l2, warn_max=HEAVE_L2_GUIDELINE)
+        verdict.compare("heave_linf", heave_linf, warn_max=HEAVE_LINF_GUIDELINE)
+        print(f"  Heave: L2={heave_l2:.2e} (guideline {HEAVE_L2_GUIDELINE}), "
+              f"Linf={heave_linf:.2e} (guideline {HEAVE_LINF_GUIDELINE})")
+    except ComparisonInputError as e:
+        verdict.fail(str(e))
+        sys.exit(verdict.finish())
 
-    # RMS ratio: detect amplitude decay over time
-    t_max = t_conv_eta[-1]
-    early_lo, early_hi = SKIP_TIME, min(SKIP_TIME + 60.0, t_max)
-    late_lo, late_hi   = max(t_max - 60.0, SKIP_TIME + 60.0), t_max
+    # ── Status (non-gating), then plots ──────────────────────────────
+    code = verdict.finish()
 
-    rms_early = rms_in_window(t_dft_eta, dft_eta, early_lo, early_hi)
-    rms_late  = rms_in_window(t_dft_eta, dft_eta, late_lo, late_hi)
-    rms_ratio = rms_late / rms_early if rms_early > 1e-10 else float('nan')
-    all_metrics["eta_rms_ratio_late_over_early"] = float(rms_ratio)
+    def plots():
+        plot_comparison(
+            t_conv_eta, conv_eta, dft_eta,
+            label_a="Convolution (original)", label_b="DFT (reconstructed)",
+            title=f"{TEST_NAME}: Eta",
+            y_label="Elevation (m)",
+            output_path=str(output_dir / "plots" / "eta.png"),
+            skip_time=SKIP_TIME,
+        )
+        plot_comparison(
+            t_conv_h, conv_h, dft_h,
+            label_a="Convolution", label_b="DFT",
+            title=f"{TEST_NAME}: Heave",
+            y_label="Heave (m)",
+            output_path=str(output_dir / "plots" / "heave.png"),
+            skip_time=SKIP_TIME,
+        )
 
-    decay_warn = rms_ratio < ETA_RMS_RATIO_MIN
-    print(f"  Eta RMS ratio (late/early): {rms_ratio:.3f} "
-          f"(guideline > {ETA_RMS_RATIO_MIN}) "
-          f"[{'WARN -- amplitude decay' if decay_warn else 'OK'}]")
-
-    plot_comparison(
-        t_conv_eta, conv_eta, dft_eta,
-        label_a="Convolution (original)", label_b="DFT (reconstructed)",
-        title=f"{TEST_NAME}: Eta",
-        y_label="Elevation (m)",
-        output_path=str(output_dir / "plots" / "eta.png"),
-        skip_time=SKIP_TIME,
-    )
-
-    # ── 2. Body response comparison (secondary) ─────────────────────
-    print("\n--- Heave response: convolution vs DFT ---")
-    t_conv_h, conv_h = load_signal(str(conv_heave_file))
-    t_dft_h, dft_h   = load_signal(str(dft_heave_file))
-
-    min_len = min(len(t_conv_h), len(t_dft_h))
-    t_conv_h, conv_h = t_conv_h[:min_len], conv_h[:min_len]
-    t_dft_h, dft_h   = t_dft_h[:min_len], dft_h[:min_len]
-
-    heave_l2, heave_linf = compute_norms(
-        conv_h, dft_h, skip_time=SKIP_TIME, time=t_conv_h)
-
-    all_metrics["heave_l2"]   = float(heave_l2)
-    all_metrics["heave_linf"] = float(heave_linf)
-
-    heave_warn = (heave_l2 > HEAVE_L2_GUIDELINE
-                  or heave_linf > HEAVE_LINF_GUIDELINE)
-    heave_tag = "WARN" if heave_warn else "OK"
-    print(f"  Heave: L2={heave_l2:.2e} (guideline {HEAVE_L2_GUIDELINE}), "
-          f"Linf={heave_linf:.2e} (guideline {HEAVE_LINF_GUIDELINE}) "
-          f"[{heave_tag}]")
-
-    plot_comparison(
-        t_conv_h, conv_h, dft_h,
-        label_a="Convolution", label_b="DFT",
-        title=f"{TEST_NAME}: Heave",
-        y_label="Heave (m)",
-        output_path=str(output_dir / "plots" / "heave.png"),
-        skip_time=SKIP_TIME,
-    )
-
-    # ── Status (non-gating) ──────────────────────────────────────────
-    any_warn = eta_warn or decay_warn or heave_warn
-    write_comparison_status(str(output_dir), TEST_NAME, all_metrics,
-                            warning=any_warn)
-
-    print(f"\n=== {TEST_NAME}: {'WARN' if any_warn else 'INFO'} ===")
+    draw_plots(plots)
+    sys.exit(code)
 
 
 if __name__ == '__main__':

@@ -58,6 +58,14 @@ class HistoryGrid:
         return result[:self.short_samples]
 
 
+def time_tolerance(times):
+    """Largest difference [s] between two records of the same sample time.
+
+    Allows binary rounding of printed decimal times, not a shifted sample.
+    """
+    return 8 * np.finfo(float).eps * max(1.0, float(np.max(np.abs(times))))
+
+
 def validate_grid(history, *, samples, columns, first_time, interval):
     """Check every timestamp, including the first recorded step and the endpoint."""
     if history.shape != (samples, columns):
@@ -65,12 +73,24 @@ def validate_grid(history, *, samples, columns, first_time, interval):
     if not np.isfinite(history).all():
         raise ValueError("History contains a non-finite time or channel value")
     expected = first_time + np.arange(samples) * interval
-    # Allow binary rounding of the printed decimal times, not a shifted sample.
-    tolerance = 8 * np.finfo(float).eps * max(1.0, abs(expected[-1]))
-    wrong = np.flatnonzero(np.abs(history[:, 0] - expected) > tolerance)
+    wrong = np.flatnonzero(np.abs(history[:, 0] - expected) > time_tolerance(expected[-1:]))
     if wrong.size:
         i = wrong[0]
         raise ValueError(f"Sample {i + 1}: expected {expected[i]:g} s, got {history[i, 0]:g} s")
+
+
+def validate_same_times(reference_times, result_times):
+    """Deterministic regression: the result has the reference's samples, at the same times."""
+    reference_times = np.asarray(reference_times, dtype=float).reshape(-1)
+    result_times = np.asarray(result_times, dtype=float).reshape(-1)
+    if reference_times.size == 0 or result_times.size != reference_times.size:
+        raise ValueError(f"Expected {reference_times.size} samples, got {result_times.size}")
+    if not (np.isfinite(reference_times).all() and np.isfinite(result_times).all()):
+        raise ValueError("A time history contains a non-finite time")
+    wrong = np.flatnonzero(np.abs(result_times - reference_times) > time_tolerance(reference_times))
+    if wrong.size:
+        i = wrong[0]
+        raise ValueError(f"Sample {i + 1}: expected {reference_times[i]:g} s, got {result_times[i]:g} s")
 
 
 def channel_errors(reference, result):

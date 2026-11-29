@@ -13,16 +13,31 @@ Mean PTO power is Bpto * mean(v^2) over the same window (simulation) and
 
 Pass criterion (constant coefficients only): |amplitude error| <= 1 %,
 |phase error| <= 1 deg at every period. RIRF and state space are shown for
-information.
+information. Every method runs at every simulated period
+(test_compare_radiation_methods_sphere_reg.cpp:57, 177-183); a missing result
+is a FAIL.
+
+Fit window: the last N_FIT_PERIODS periods before the configured end
+Duration(w) = kRampDuration + max(30 T, 400 s)
+(test_compare_radiation_methods_sphere_reg.cpp:54-55, 70-73, 134-135; the
+loop stops at t < end - dt/2, so the last sample is within one step of the end).
 """
 
-import json
 import sys
 from pathlib import Path
 
 sys.path.append(str(Path(__file__).parent.parent / "utilities"))
 sys.path.append(str(Path(__file__).parent.parent.parent / "verification" / "utilities"))
-from compare_template_internal import HAS_MATPLOTLIB, plot_comparison, write_comparison_status
+from compare_template_internal import (
+    HAS_MATPLOTLIB,
+    draw_plots,
+    load_history,
+    load_table,
+    plot_comparison,
+    require_fit_window,
+    status_verdict,
+)
+from comparison_verdict import ComparisonInputError
 from verification_plot import create_verification_rao_plot
 
 import numpy as np
@@ -31,6 +46,15 @@ TEST_NAME = "compare_radiation_methods_sphere_reg"
 N_FIT_PERIODS = 10
 AMP_TOL_PCT = 1.0
 PHASE_TOL_DEG = 1.0
+# Generator constants, test_compare_radiation_methods_sphere_reg.cpp:54-57.
+TIME_STEP = 0.01      # s
+RAMP_DURATION = 20.0  # s
+GRID_INDICES = (9, 19, 29, 39, 49)  # simulated BEM grid indices
+
+
+def run_duration(w):
+    """Duration(omega) in test_compare_radiation_methods_sphere_reg.cpp:70-73 [s]."""
+    return RAMP_DURATION + max(30.0 * 2.0 * np.pi / w, 400.0)
 
 METHODS = [
     {"tag": "constant_coefficients", "label": "Constant coefficients"},
@@ -45,7 +69,7 @@ def read_header_value(path, key):
             parts = line.lstrip("#").split()
             if line.startswith("#") and len(parts) == 2 and parts[0] == key:
                 return float(parts[1])
-    raise KeyError(f"{key} not found in {path}")
+    raise ComparisonInputError(f"{key} not found in {path}")
 
 
 def fit_window(t, w):
@@ -66,14 +90,15 @@ def main():
         sys.exit(1)
     base_dir = Path(sys.argv[1])
     ref_file = base_dir / "reference.txt"
-    if not ref_file.exists():
-        print(f"Missing {ref_file}")
-        sys.exit(1)
-
-    mass = read_header_value(ref_file, "mass_kg")
-    b_pto = read_header_value(ref_file, "pto_damping_Ns_m")
-    amp = read_header_value(ref_file, "wave_amplitude_m")
-    ref = np.atleast_2d(np.loadtxt(ref_file, comments="#"))
+    verdict = status_verdict(base_dir, TEST_NAME)
+    try:
+        ref = load_table(ref_file, "reference.txt", n_columns=7)
+        mass = read_header_value(ref_file, "mass_kg")
+        b_pto = read_header_value(ref_file, "pto_damping_Ns_m")
+        amp = read_header_value(ref_file, "wave_amplitude_m")
+    except ComparisonInputError as e:
+        verdict.fail(str(e))
+        sys.exit(verdict.finish())
 
     rows = []
     series = {}
@@ -83,16 +108,18 @@ def main():
         z_ref = amp * (x_re + 1j * x_im) / (c33 - w**2 * (mass + a33) + 1j * w * (b33 + b_pto))
         p_ref = 0.5 * b_pto * w**2 * abs(z_ref) ** 2
         curve.append((2 * np.pi / w, z_ref))
-        if not any((base_dir / f"{m['tag']}_k{k}.txt").exists() for m in METHODS):
+        if k not in GRID_INDICES:
             continue
         row = {"k": k, "omega": w, "period": 2 * np.pi / w, "z_ref": z_ref, "p_ref": p_ref}
         for m in METHODS:
             path = base_dir / f"{m['tag']}_k{k}.txt"
-            if not path.exists():
-                print(f"Missing {path}")
+            try:
+                t, zv = load_history(path, f"{m['tag']} k = {k} result", columns=(1, 2))
+                require_fit_window(t, run_duration(w), N_FIT_PERIODS, w, TIME_STEP, f"{m['tag']} k = {k} result")
+            except ComparisonInputError as e:
+                verdict.fail(str(e))
                 continue
-            data = np.loadtxt(path, comments="#")
-            t, z, v = data[:, 0], data[:, 1], data[:, 2]
+            z, v = zv[:, 0], zv[:, 1]
             sel = fit_window(t, w)
             z_sim = fit_harmonic(t[sel], z[sel], w)
             p_sim = b_pto * np.mean(v[sel] ** 2)
@@ -104,10 +131,11 @@ def main():
             }
             series[(k, m["tag"])] = (t, z)
         rows.append(row)
+    missing_k = sorted(set(GRID_INDICES) - {row["k"] for row in rows})
+    if missing_k:
+        verdict.fail(f"reference.txt has no row for the simulated grid indices {missing_k}")
 
     # ---- Metrics, status, summary table ---------------------------------
-    metrics = {}
-    passed = True
     lines = [
         "| Period (s) | w (rad/s) | Method | Amplitude error (%) | Phase error (deg) | Power error (%) |",
         "|---|---|---|---|---|---|",
@@ -116,39 +144,34 @@ def main():
         for m in METHODS:
             r = row.get(m["tag"])
             if r is None:
-                if m["tag"] == "constant_coefficients":
-                    passed = False
-                continue
+                continue  # already recorded as a FAIL above
             key = f"{m['tag']}_k{row['k']}"
-            metrics[f"{key}_amp_err_pct"] = r["amp_err_pct"]
-            metrics[f"{key}_phase_err_deg"] = r["phase_err_deg"]
-            metrics[f"{key}_power_err_pct"] = r["power_err_pct"]
+            verdict.info(f"{key}_amp_err_pct", r["amp_err_pct"])
+            verdict.info(f"{key}_phase_err_deg", r["phase_err_deg"])
+            verdict.info(f"{key}_power_err_pct", r["power_err_pct"])
             lines.append(
                 f"| {row['period']:.3f} | {row['omega']:.3f} | {m['label']} | "
                 f"{r['amp_err_pct']:+.3f} | {r['phase_err_deg']:+.3f} | {r['power_err_pct']:+.3f} |"
             )
-            if m["tag"] == "constant_coefficients" and (
-                abs(r["amp_err_pct"]) > AMP_TOL_PCT or abs(r["phase_err_deg"]) > PHASE_TOL_DEG
-            ):
-                passed = False
+            if m["tag"] == "constant_coefficients":
+                verdict.compare(f"{key} |amplitude error| (%)", abs(r["amp_err_pct"]),
+                                max_value=AMP_TOL_PCT, record=False)
+                verdict.compare(f"{key} |phase error| (deg)", abs(r["phase_err_deg"]),
+                                max_value=PHASE_TOL_DEG, record=False)
     summary = "\n".join(lines)
     print(summary)
     (base_dir / "summary.md").write_text(summary + "\n", encoding="utf-8")
 
-    note = (
-        f"Constant-coefficient heave response must be within {AMP_TOL_PCT:g} % amplitude and "
-        f"{PHASE_TOL_DEG:g} deg phase of the frequency-domain solution at every period."
-    )
-    payload = write_comparison_status(str(base_dir), TEST_NAME, metrics, passed=passed)
-    if not passed:
-        payload["note"] = note
-        (base_dir / "status.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    if verdict.status == "FAIL":
+        verdict.note(
+            f"Constant-coefficient heave response must be within {AMP_TOL_PCT:g} % amplitude and "
+            f"{PHASE_TOL_DEG:g} deg phase of the frequency-domain solution at every period."
+        )
+    code = verdict.finish()
 
     if HAS_MATPLOTLIB and rows:
-        make_plots(base_dir, rows, series, curve, amp)
-
-    print(f"\n{TEST_NAME}: {'PASS' if passed else 'FAIL'}")
-    sys.exit(0 if passed else 1)
+        draw_plots(lambda: make_plots(base_dir, rows, series, curve, amp))
+    sys.exit(code)
 
 
 def make_plots(base_dir, rows, series, curve, amp):

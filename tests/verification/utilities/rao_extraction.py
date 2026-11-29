@@ -50,11 +50,31 @@ def extract_rao(time, response, omega, wave_amplitude, steady_state_fraction=0.5
       5. RAO phase = arg(C), relative to cos(omega*t), positive = lead.
       6. Quality metric: RMS residual of fitted sinusoid.
 
+    The window is a fraction of whatever record is passed in, so the caller
+    must first check that the record covers the simulated duration its
+    generator was configured for.
+
     Returns:
         dict with keys: rao_amplitude, rao_phase, rms_residual,
                         stationarity_ok, sub_window_rms_values
+
+    Raises:
+        ValueError if the inputs are empty, of different lengths or non-finite,
+        if the steady-state window has fewer than 8 samples, or if the result
+        is not finite.
     """
+    time = np.asarray(time, dtype=float)
+    response = np.asarray(response, dtype=float)
+    if time.ndim != 1 or time.shape != response.shape:
+        raise ValueError(f"time and response must be 1-D arrays of the same length "
+                         f"({time.shape} vs {response.shape})")
+    if not (np.isfinite(time).all() and np.isfinite(response).all()):
+        raise ValueError("time or response is not finite")
+    if not (np.isfinite(omega) and omega > 0 and np.isfinite(wave_amplitude) and wave_amplitude > 0):
+        raise ValueError(f"omega ({omega}) and wave amplitude ({wave_amplitude}) must be finite and positive")
     n_total = len(time)
+    if n_total - int(n_total * (1.0 - steady_state_fraction)) < 8:
+        raise ValueError(f"steady-state window of {n_total} samples has fewer than 8 samples")
     i_start = int(n_total * (1.0 - steady_state_fraction))
     t_ss = time[i_start:]
     y_ss = response[i_start:]
@@ -86,6 +106,8 @@ def extract_rao(time, response, omega, wave_amplitude, steady_state_fraction=0.5
     # Quality: RMS residual of fit
     fitted = amplitude * np.cos(omega * t_ss + phase)
     rms_residual = np.std(y_ss - fitted)
+    if not (np.isfinite(rao_amplitude) and np.isfinite(phase)):
+        raise ValueError(f"RAO is not finite (amplitude {rao_amplitude}, phase {phase})")
 
     return {
         'rao_amplitude': float(rao_amplitude),

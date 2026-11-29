@@ -32,6 +32,21 @@ function(seastack_python_interpreter_dll_path TEST_NAME)
         "PATH=path_list_prepend:${_py_root}")
 endfunction()
 
+# Comparison contract of the test harness (tests/utilities/comparison_verdict.py
+# and the four comparison families), with negative controls on synthetic data.
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_FOUND)
+    add_test(NAME test_comparison_contract
+        COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/regression/utilities/test_comparison_contract.py")
+    set_tests_properties(test_comparison_contract PROPERTIES
+        LABELS "unit;chrono-free"
+        SKIP_RETURN_CODE 77  # numpy or matplotlib missing
+        ENVIRONMENT "MPLBACKEND=Agg")
+    seastack_python_interpreter_dll_path(test_comparison_contract)
+else()
+    message(WARNING "Python 3 not found: test_comparison_contract is not registered")
+endif()
+
 # Radiation state-space tests (Chrono-free, HDF5-free)
 # These need access to private headers in libs/hydro/src
 build_unit_test(test_radiation_ss_model)

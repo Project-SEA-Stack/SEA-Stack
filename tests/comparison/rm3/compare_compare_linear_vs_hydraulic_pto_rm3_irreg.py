@@ -6,9 +6,14 @@ Reads CSV output from the C++ comparison test and produces:
   - Scalar summary metrics (printed and written to .status.json)
   - Overlay time-series plots for human review
 
-This script does NOT return a non-zero exit code based on metric values.
-Its role is reporting, not gating.  See the implementation plan Section 6.4
-for the rationale.
+This script does NOT return a non-zero exit code based on finite metric
+values (INFO). Its role is reporting, not gating. Missing or invalid results
+and non-finite metrics are a FAIL.
+
+Each run must cover the declared window [SKIP_TIME, end of run]: the
+generator (test_compare_linear_vs_hydraulic_pto_rm3_irreg.cpp:98, 145-146,
+180, 260-261, 354) steps dt = 0.01 s while t <= GetSimDuration(60, 120) and
+records each step.
 """
 
 import sys
@@ -16,9 +21,12 @@ from pathlib import Path
 
 sys.path.append(str(Path(__file__).parent.parent / "utilities"))
 from compare_template_internal import (
+    draw_plots,
     plot_comparison,
-    write_comparison_status,
+    status_verdict,
+    step_loop_window,
 )
+from comparison_verdict import ComparisonInputError, history, require_file, sim_duration
 
 import numpy as np
 
@@ -35,11 +43,25 @@ TEST_NAME = "compare_linear_vs_hydraulic_pto_rm3_irreg"
 
 # Transient skip: accumulators charge + controller settling
 SKIP_TIME = 45.0
+TIME_STEP = 0.01  # s, test_compare_linear_vs_hydraulic_pto_rm3_irreg.cpp:98, 180
+
+LINEAR_COLUMNS = ("rel_disp", "rel_vel", "pto_force", "pto_power")
+HYDRAULIC_COLUMNS = LINEAR_COLUMNS + ("hp_pressure", "lp_pressure", "motor_speed", "gen_torque", "elec_power")
 
 
-def load_csv(path):
-    """Load a CSV file with header row, returning a dict of columns."""
-    data = np.genfromtxt(path, delimiter=",", names=True)
+def load_csv(path, what, columns):
+    """Load a CSV file with header row (structured array); validate time and `columns`."""
+    path = require_file(path, what)
+    try:
+        data = np.genfromtxt(path, delimiter=",", names=True)
+    except ValueError as e:
+        raise ComparisonInputError(f"{what}: cannot read {path} ({e})") from e
+    data = np.atleast_1d(data)
+    names = data.dtype.names or ()
+    missing = [c for c in ("time",) + columns if c not in names]
+    if missing:
+        raise ComparisonInputError(f"{what}: {path} has no column(s) {missing}")
+    history(data["time"], np.column_stack([data[c] for c in columns]), what)
     return data
 
 
@@ -93,7 +115,7 @@ def make_plots(linear, hydraulic, output_dir):
     """Generate overlay comparison plots."""
     t_l = linear["time"]
     t_h = hydraulic["time"]
-    min_len = min(len(t_l), len(t_h))
+    min_len = min(len(t_l), len(t_h))  # overlay plots only; no metric uses this
 
     plot_dir = output_dir / "plots"
     plot_dir.mkdir(parents=True, exist_ok=True)
@@ -252,20 +274,23 @@ def main():
 
     linear_path    = base_dir / "linear.csv"
     hydraulic_path = base_dir / "hydraulic.csv"
+    duration = sim_duration(60.0, 120.0)  # test_compare_linear_vs_hydraulic_pto_rm3_irreg.cpp:354
 
-    if not linear_path.exists():
-        print(f"ERROR: Missing {linear_path}")
-        sys.exit(1)
-    if not hydraulic_path.exists():
-        print(f"ERROR: Missing {hydraulic_path}")
-        sys.exit(1)
-
-    linear    = load_csv(str(linear_path))
-    hydraulic = load_csv(str(hydraulic_path))
+    verdict = status_verdict(output_dir, TEST_NAME, informational=True)
+    try:
+        linear    = load_csv(linear_path, "LinearPTO run", LINEAR_COLUMNS)
+        hydraulic = load_csv(hydraulic_path, "HydraulicPTO run", HYDRAULIC_COLUMNS)
+        step_loop_window(linear["time"], SKIP_TIME, duration, TIME_STEP, "LinearPTO run")
+        step_loop_window(hydraulic["time"], SKIP_TIME, duration, TIME_STEP, "HydraulicPTO run")
+    except ComparisonInputError as e:
+        verdict.fail(str(e))
+        sys.exit(verdict.finish())
 
     print(f"Loaded {len(linear)} linear records, {len(hydraulic)} hydraulic records\n")
 
     metrics = compute_scalar_metrics(linear, hydraulic, SKIP_TIME)
+    for name, value in metrics.items():
+        verdict.info(name, value)
 
     print("=== Scalar Summary (post-transient, t >= {:.0f} s) ===".format(SKIP_TIME))
     print(f"  Linear mean power:          {metrics['linear_mean_power_W']:.1f} W")
@@ -288,10 +313,10 @@ def main():
         ratio_disp = metrics["hydraulic_rms_disp_m"] / metrics["linear_rms_disp_m"]
         print(f"  RMS disp ratio (hydraulic/linear): {ratio_disp:.2f}")
 
-    make_plots(linear, hydraulic, output_dir)
-
-    write_comparison_status(str(output_dir), TEST_NAME, metrics, passed=None)
+    code = verdict.finish()
+    draw_plots(lambda: make_plots(linear, hydraulic, output_dir))
     print(f"\nComparison complete. Status and plots written to {output_dir}")
+    sys.exit(code)
 
 
 if __name__ == "__main__":

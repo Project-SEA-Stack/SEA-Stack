@@ -58,8 +58,13 @@ def find_status_files(
     suite_filter=None,
     search_patterns=None,
     config: Optional[str] = None,
+    errors: Optional[list] = None,
 ):
     """Scan for .status.json files across test suites.
+
+    A file that cannot be read, or that does not hold a JSON object, is
+    skipped with a warning; when `errors` is a list, (path, reason) is also
+    appended to it, so that a caller can treat it as a failure.
     
     Args:
         build_dir: Build directory path
@@ -107,6 +112,8 @@ def find_status_files(
             try:
                 with open(status_file, 'r', encoding='utf-8') as f:
                     payload = json.load(f)
+                if not isinstance(payload, dict):
+                    raise ValueError("not a JSON object")
                 
                 # Infer suite from path
                 suite = None
@@ -137,6 +144,8 @@ def find_status_files(
                 })
             except Exception as e:
                 print(f"Warning: could not read status file {status_file}: {e}")
+                if errors is not None:
+                    errors.append((status_file, str(e)))
     
     return records
 

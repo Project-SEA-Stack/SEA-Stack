@@ -56,9 +56,24 @@ Unit tests exercise libraries with assertions. **Chrono-free** tests omit Chrono
 
 Verbose ctest output, `-BuildType`/Release notes, and **raw `ctest` vs PowerShell** behavior for verification/comparison reports: [TEST_SUITES_REFERENCE.md](TEST_SUITES_REFERENCE.md).
 
+## Test-only environment variables
+
+`run_seastack` reads two variables that exist only so that tests can provoke
+failures the program must detect; do not set them otherwise.
+
+| Variable | Effect | Used by |
+|----------|--------|---------|
+| `SEASTACK_TEST_WRONG_CELL_INDEX` | A parallel campaign cell reports another axis position, which the campaign must reject. | `test_campaign_attribution` |
+| `SEASTACK_TEST_INTERRUPT_SUMMARY` | The campaign stops before writing its summary's completeness marker, as an interrupted write would. | `test_campaign_attribution` |
+
+`SEASTACK_LONG_TESTS=1` selects the long durations of the regression,
+verification and comparison generators.
+
 ## Reports (summary)
 
 Regression, verification, and comparison can produce **Markdown** reports under `build/bin/<Config>/results/tests/...` (e.g. `.../regression/report/regression_test_report.md`). **PDF** needs Pandoc and a LaTeX engine (MiKTeX, MacTeX, TeX Live); Windows runners add PDF when `pandoc` is on `PATH` unless you pass `-NoPdf`. Markdown is still written if PDF conversion fails.
+
+The CTest report tests `verification_report_generation` and `comparison_report_generation` fail when no status file is found, when a status file cannot be read, when a status is FAIL or not recognised, or when a PASS or WARN has no positive comparison count. Both also fail when a case registered in the build has no result, when a result belongs to no registered case, or (verification) when a test name has more than one status file. The registered cases are written at configure time to `tests/verification/expected_groups.txt` and `tests/comparison/expected_cases.txt` in the build directory; `rm3_mooring` is registered only with `SEASTACK_ENABLE_MOORING=ON`. The report's summary outcome uses the same checks.
 
 Configure-time vs runtime PDF behavior, `.status.json`, and shared generator code: [REPORTING_AND_PLOTS.md](REPORTING_AND_PLOTS.md).
 

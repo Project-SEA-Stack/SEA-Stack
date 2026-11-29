@@ -478,7 +478,18 @@ def write_status_file(output_dir, test_name, status, metrics=None):
         print(f"Warning: could not write status file {status_file}: {e}")
 
 
-def run_comparison(ref_file, test_file, test_name=None, y_label="Value", 
+def run_comparison(*args, **kwargs):
+    """Not supported in this copy: it interpolated histories and could pass
+    without a verdict. Deterministic regression uses
+    tests/regression/utilities/compare_template.run_comparison with a
+    HistoryGrid; the packaged runner uses run_tests.py / compare_results.py.
+    """
+    raise NotImplementedError("compare_template.run_comparison (this copy) interpolates histories; use "
+                              "tests/regression/utilities/compare_template.py with a HistoryGrid, or "
+                              "run_tests.py / compare_results.py")
+
+
+def _legacy_run_comparison(ref_file, test_file, test_name=None, y_label="Value", 
                   executable_patterns=None, pass_criteria=None, status_name=None):
     """
     Run a complete comparison between reference and test data
@@ -581,7 +592,13 @@ def run_comparison(ref_file, test_file, test_name=None, y_label="Value",
     
     return n1, n2
 
-def run_multi_column_comparison(ref_file, test_file, test_configs, executable_patterns=None, pass_criteria=None):
+def run_multi_column_comparison(*args, **kwargs):
+    """Not supported: interpolates instead of checking the declared grid."""
+    raise NotImplementedError("run_multi_column_comparison interpolates histories; use run_comparison with a "
+                              "HistoryGrid for each column (tests/regression/utilities/compare_template.py)")
+
+
+def _legacy_run_multi_column_comparison(ref_file, test_file, test_configs, executable_patterns=None, pass_criteria=None):
     """
     Run comparison for multiple columns of data, generating separate plots for each
     

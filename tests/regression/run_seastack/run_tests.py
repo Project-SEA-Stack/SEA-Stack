@@ -85,49 +85,135 @@ def default_exe() -> str:
 	return "run_seastack.exe" if os.name == "nt" else "run_seastack"
 
 
-def find_ref(model: str, test_type: str) -> str | None:
-    expected_dir = DEMOS_DIR / model / test_type / "expected"
-    # Prefer baseline.h5
-    h5_base = expected_dir / "baseline.h5"
-    if h5_base.exists():
-        return str(h5_base)
-    # Any h5 in expected
-    for p in expected_dir.glob("*.h5"):
-        return str(p)
-    # Legacy txt in expected
-    txt_expected = expected_dir / f"ss_ref_{model}_{test_type}.txt"
-    if txt_expected.exists():
-        return str(txt_expected)
-    # Legacy regression reference_data
-    legacy = ROOT / "tests" / "regression" / "reference_data" / model / test_type / f"ss_ref_{model}_{test_type}.txt"
-    if legacy.exists():
-        return str(legacy)
-    return None
+def _add_utility_paths() -> None:
+	"""comparison_verdict and sampled_history: tests/utilities in the package; tests/utilities and
+	tests/regression/utilities in the source tree."""
+	for cand in (THIS / "utilities", THIS.parents[1] / "utilities", THIS.parent / "utilities"):
+		if cand.is_dir() and str(cand) not in sys.path:
+			sys.path.insert(0, str(cand))
 
 
-def _find_output_h5(model: str, test_type: str) -> Path | None:
-	"""Locate the simulation output H5 (results.still.h5, results.irregular.h5, etc.)."""
-	outputs_dir = DEMOS_DIR / model / test_type / "outputs"
-	for p in outputs_dir.glob("results.*.h5"):
-		return p
-	return None
+_add_utility_paths()
+from comparison_verdict import ComparisonInputError, Verdict, history  # noqa: E402
+from sampled_history import validate_same_times  # noqa: E402
+
+
+def find_ref(model: str, test_type: str) -> Path:
+	"""The case's reference results file: expected/baseline.h5, or the only *.h5 in expected/."""
+	expected_dir = DEMOS_DIR / model / test_type / "expected"
+	baseline = expected_dir / "baseline.h5"
+	if baseline.is_file():
+		return baseline
+	candidates = sorted(expected_dir.glob("*.h5")) if expected_dir.is_dir() else []
+	if len(candidates) == 1:
+		return candidates[0]
+	if not candidates:
+		raise ComparisonInputError(f"no reference results file under {expected_dir}; a run is not compared with itself")
+	raise ComparisonInputError(f"several reference files under {expected_dir} "
+		f"({', '.join(c.name for c in candidates)}); name the reference baseline.h5")
+
+
+def _single_output_h5(model: str, test_type: str) -> Path:
+	"""The one results.*.h5 that this run wrote (outputs/ is cleared before the run)."""
+	outputs = sorted((DEMOS_DIR / model / test_type / "outputs").glob("results.*.h5"))
+	if len(outputs) != 1:
+		raise ComparisonInputError(f"expected one results.*.h5 under outputs/ after the run, found {len(outputs)}")
+	return outputs[0]
+
+
+def _load_adapter(model: str):
+	adapter_path = DEMOS_DIR / model / "signal_adapter.py"
+	if not adapter_path.is_file():
+		raise ComparisonInputError(f"no signal adapter {adapter_path}")
+	spec = importlib.util.spec_from_file_location(f"adapter_{model}", str(adapter_path))
+	assert spec and spec.loader
+	adapter = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(adapter)  # type: ignore
+	return adapter
+
+
+def _signals(adapter, h5_path: Path) -> dict:
+	"""Signals of one results file: name -> (time, values, label)."""
+	multi = getattr(adapter, "select_signals", None)
+	if multi is not None:
+		return dict(multi(h5_path))
+	single = getattr(adapter, "select_signal", None)
+	if single is not None:
+		return {"signal": single(h5_path)}
+	raise ComparisonInputError("the signal adapter defines neither select_signals nor select_signal")
+
+
+# The RMS relative error rule lives in rms_metric.py (installed beside this script).
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from rms_metric import rms_relative_error  # noqa: E402
+
+
+def compare_signals(verdict, sim_signals: dict, ref_signals: dict, tol: float) -> list:
+	"""Deterministic regression of a run's signals against the reference's.
+
+	Both are name -> (time, values, label). The run must have at least one
+	signal, the same signal names and labels as the reference, and for each
+	signal the reference's samples at the same times (no interpolation), with
+	finite values. Each RMS relative error is a required comparison against
+	`tol`. Records every result in `verdict`; returns (name, t, y_ref, y_sim,
+	label) for the signals compared.
+	"""
+	if not sim_signals:
+		raise ComparisonInputError("the signal adapter returned no signals")
+	missing = sorted(set(sim_signals) - set(ref_signals))
+	extra = sorted(set(ref_signals) - set(sim_signals))
+	if missing:
+		verdict.fail(f"reference has no {', '.join(missing)} signal(s)")
+	if extra:
+		verdict.fail(f"run has no {', '.join(extra)} signal(s) that the reference has")
+	compared = []
+	for name in sorted(set(sim_signals) & set(ref_signals)):
+		t_sim, y_sim, y_label = sim_signals[name]
+		t_ref, y_ref, ref_label = ref_signals[name]
+		if y_label != ref_label:
+			verdict.fail(f"{name}: the reference holds {ref_label!r}, the run {y_label!r}")
+			continue
+		try:
+			t_sim, y_sim = history(t_sim, y_sim, f"{name} (run)")
+			t_ref, y_ref = history(t_ref, y_ref, f"{name} (reference)")
+			validate_same_times(t_ref, t_sim)
+			if t_ref.size < 2:
+				raise ValueError(f"{t_ref.size} sample(s); a history needs at least two")
+		except ValueError as error:
+			verdict.fail(f"{name}: {error}")
+			continue
+		rms_rel = rms_relative_error(y_ref, y_sim)
+		ok = verdict.compare(f"{name} RMSrel", rms_rel, max_value=tol)
+		print(f"{'PASS' if ok else 'FAIL'} | {name} | N={len(t_sim)} | RMSrel={rms_rel:.6f} | tol={tol:.6f}")
+		compared.append((name, t_sim, y_ref, y_sim, y_label))
+	return compared
 
 
 def run_case(exe: str, model: str, test_type: str, tol: float, update_baseline: bool, quiet: bool, show: bool, gui: bool) -> int:
-	"""Run a single test: simulate, then compare and plot. Returns exit code."""
-	inputs_setup = DEMOS_DIR / model / test_type / f"{model}_{test_type}.setup.yaml"
-	if not inputs_setup.exists():
-		print(f"SKIP | {model}/{test_type} | missing setup {inputs_setup}", file=sys.stderr)
-		return 0
-	# 1) simulate
-	cmd = [
-		sys.executable,
-		str(THIS / "run_simulation.py"),
-		"--exe",
-		exe,
-		"--setup",
-		str(inputs_setup),
-	]
+	"""Run a single case: simulate from cleared outputs, decide the verdict, then plot. Returns 0 or 1.
+
+	The comparison is deterministic regression: each signal of the run must have
+	the reference's samples at the same times (no interpolation), the run and the
+	reference must have the same signals with the same labels, and every history
+	and metric must be finite. A missing setup, run, reference, adapter or signal
+	is FAIL, never a skip.
+	"""
+	case = f"{model}/{test_type}"
+	case_dir = DEMOS_DIR / model / test_type
+	outputs_dir = case_dir / "outputs"
+	verdict = Verdict(case, outputs_dir / "comparison.status.json")
+	inputs_setup = case_dir / f"{model}_{test_type}.setup.yaml"
+	if not inputs_setup.is_file():
+		print(f"FAIL | {case} | missing setup {inputs_setup}", file=sys.stderr)
+		verdict.fail(f"missing setup {inputs_setup}")
+		return verdict.finish()
+	# 1) simulate, from cleared outputs
+	shutil.rmtree(outputs_dir, ignore_errors=True)
+	if outputs_dir.exists():
+		print(f"FAIL | {case} | could not clear {outputs_dir}", file=sys.stderr)
+		verdict.fail(f"could not clear {outputs_dir}; a stale results file could be read as this run's")
+		return verdict.finish()
+	cmd = [sys.executable, str(THIS / "run_simulation.py"), "--exe", exe, "--setup", str(inputs_setup)]
 	if not gui:
 		cmd.append("--nogui")
 	r1 = subprocess.run(cmd, capture_output=quiet, text=True, encoding="utf-8", errors="ignore")
@@ -135,140 +221,47 @@ def run_case(exe: str, model: str, test_type: str, tol: float, update_baseline: 
 		if quiet:
 			print(r1.stdout, end="")
 			print(r1.stderr, end="")
-		print(f"FAIL | {model}/{test_type} | simulation exited {r1.returncode}", file=sys.stderr)
-		return r1.returncode
-	# Optional: copy current output HDF5 to expected/baseline.h5 for this case
-	if update_baseline:
-		out_h5 = _find_output_h5(model, test_type)
-		if out_h5 is not None and out_h5.is_file():
-			expected_dir = DEMOS_DIR / model / test_type / "expected"
-			expected_dir.mkdir(parents=True, exist_ok=True)
-			dest = expected_dir / "baseline.h5"
-			shutil.copy2(out_h5, dest)
-			print(f"BASELINE | {model}/{test_type} | wrote {dest}", file=sys.stderr)
-		else:
-			print(
-				f"WARN | {model}/{test_type} | --update-baseline: no results.*.h5 under outputs/",
-				file=sys.stderr,
-			)
+		print(f"FAIL | {case} | simulation exited {r1.returncode}", file=sys.stderr)
+		verdict.fail(f"simulation exited {r1.returncode}")
+		return verdict.finish()
 	# 2) compare
-	ref = find_ref(model, test_type)
-	if ref is None:
-		print(f"FAIL | {model}/{test_type} | no reference under expected/; a run is not compared with itself",
-			file=sys.stderr)
-		return 1
-	outputs_h5_found = _find_output_h5(model, test_type)
-	outputs_h5 = outputs_h5_found.resolve() if outputs_h5_found else (DEMOS_DIR / model / test_type / "outputs" / "results.still.h5").resolve()
-	plots_dir = (DEMOS_DIR / model / test_type / "outputs" / "plots").resolve()
-	# Neutral/adapter-driven comparison path
-	if outputs_h5.exists():
-		adapter_path = DEMOS_DIR / model / "signal_adapter.py"
-		if adapter_path.exists():
-			try:
-				spec = importlib.util.spec_from_file_location(f"adapter_{model}", str(adapter_path))
-				assert spec and spec.loader
-				adapter = importlib.util.module_from_spec(spec)
-				spec.loader.exec_module(adapter)  # type: ignore
-				# import plotting template from tests/regression (robust resolution)
-				regression_dir = _resolve_compare_template_dir()
-				if regression_dir is not None and str(regression_dir) not in sys.path:
-					sys.path.insert(0, str(regression_dir))
-				from compare_template import create_comparison_plot  # type: ignore
-				# helper
-				def rms_relative_error(ref_arr: np.ndarray, pred_arr: np.ndarray) -> float:
-					ref_rms = float(np.sqrt(np.mean(np.square(ref_arr))))
-					if ref_rms == 0.0:
-						return float(np.sqrt(np.mean(np.square(pred_arr))))
-					return float(np.sqrt(np.mean(np.square(pred_arr - ref_arr))) / ref_rms)
-				# try multi-signal first
-				multi = getattr(adapter, "select_signals", None)
-				single = getattr(adapter, "select_signal", None)
-				if multi is not None:
-					sim_signals = multi(outputs_h5)
-					ref_signals = multi(Path(ref))
-					status = 0
-					for name, (t_sim, y_sim, y_label) in sim_signals.items():
-						if name not in ref_signals:
-							print(f"FAIL | {model}/{test_type} | reference has no '{name}' signal", file=sys.stderr)
-							status = 1
-							continue
-						t_ref, y_ref, _ = ref_signals[name]
-						ref_on_sim = np.interp(t_sim, t_ref, y_ref)
-						rms_rel = rms_relative_error(ref_on_sim, y_sim)
-						result = "PASS" if rms_rel <= tol else "FAIL"
-						print(f"{result} | N={len(t_sim)} | RMSrel={rms_rel:.6f} | tol={tol:.6f}")
-						# plot
-						plots_dir.mkdir(parents=True, exist_ok=True)
-						ref_data = np.column_stack((t_sim, ref_on_sim))
-						sim_data = np.column_stack((t_sim, y_sim))
-						create_comparison_plot(
-							ref_data,
-							sim_data,
-							f"{model}_{test_type}_test - {name}",
-							str(plots_dir),
-							ref_file_path=str(ref) if ref else str(outputs_h5),
-							test_file_path=str(outputs_h5),
-							executable_path=None,
-							y_label=y_label,
-							executable_patterns=None,
-						)
-						if result != "PASS":
-							status = 1
-					return status
-				if single is not None:
-					t_sim, y_sim, y_label = single(outputs_h5)
-					t_ref, y_ref, _ = single(Path(ref))
-					ref_on_sim = np.interp(t_sim, t_ref, y_ref)
-					rms_rel = rms_relative_error(ref_on_sim, y_sim)
-					result = "PASS" if rms_rel <= tol else "FAIL"
-					print(f"{result} | N={len(t_sim)} | RMSrel={rms_rel:.6f} | tol={tol:.6f}")
-					plots_dir.mkdir(parents=True, exist_ok=True)
-					ref_data = np.column_stack((t_sim, ref_on_sim))
-					sim_data = np.column_stack((t_sim, y_sim))
-					create_comparison_plot(
-						ref_data,
-						sim_data,
-						f"{model}_{test_type}_test",
-						str(plots_dir),
-						ref_file_path=str(ref) if ref else str(outputs_h5),
-						test_file_path=str(outputs_h5),
-						executable_path=None,
-						y_label=y_label,
-						executable_patterns=None,
-					)
-					return 0 if result == "PASS" else 1
-			except Exception as e:
-				# Do not fall back to a different signal.
-				print(f"FAIL | {model}/{test_type} | adapter comparison failed: {e}", file=sys.stderr)
-				return 1
-	# Default path (legacy adapter mode)
-	# Use explicit simple-mode compare for all other tests too (heave of first body by default)
-	outputs_h5_found = _find_output_h5(model, test_type)
-	outputs_h5 = outputs_h5_found.resolve() if outputs_h5_found else (DEMOS_DIR / model / test_type / "outputs" / "results.still.h5").resolve()
-	plots_dir = (DEMOS_DIR / model / test_type / "outputs" / "plots").resolve()
-	cmd = [
-		sys.executable,
-		str(THIS / "compare_results.py"),
-		"--ref", ref if ref else str(outputs_h5),
-		"--sim", str(outputs_h5),
-		"--ref-time-dset", "/results/time/time",
-		"--sim-time-dset", "/results/time/time",
-		"--ref-val-dset", "/results/model/bodies/body1/position",
-		"--ref-col", "2",
-		"--sim-val-dset", "/results/model/bodies/body1/position",
-		"--sim-col", "2",
-		"--ylabel", "Heave (m)",
-		"--title", f"{model}_{test_type}_test",
-		"--outdir", str(plots_dir),
-		"--tol", str(tol),
-	]
-	if show:
-		cmd.append("--show")
-	r2 = subprocess.run(cmd, capture_output=quiet, text=True, encoding="utf-8", errors="ignore")
-	if quiet:
-		print(r2.stdout, end="")
-		print(r2.stderr, end="")
-	return r2.returncode
+	plots = []
+	try:
+		outputs_h5 = _single_output_h5(model, test_type)
+		if update_baseline:
+			dest = case_dir / "expected" / "baseline.h5"
+			dest.parent.mkdir(parents=True, exist_ok=True)
+			shutil.copy2(outputs_h5, dest)
+			print(f"BASELINE | {case} | wrote {dest}", file=sys.stderr)
+			# The run becomes the reference; comparing it with itself would prove nothing.
+			baseline = Verdict(case, outputs_dir / "comparison.status.json", informational=True)
+			baseline.note(f"baseline written to {dest}; not compared")
+			return baseline.finish()
+		ref = find_ref(model, test_type)
+		adapter = _load_adapter(model)
+		sim_signals = _signals(adapter, outputs_h5)
+		ref_signals = _signals(adapter, ref)
+		for name, t, y_ref, y_sim, y_label in compare_signals(verdict, sim_signals, ref_signals, tol):
+			plots.append((name, t, y_ref, y_sim, y_label, ref, outputs_h5))
+	except (ComparisonInputError, ValueError, KeyError, OSError) as error:
+		print(f"FAIL | {case} | {error}", file=sys.stderr)
+		verdict.fail(str(error))
+	code = verdict.finish()
+	# 3) plots, after the verdict is recorded
+	if plots:
+		try:
+			regression_dir = _resolve_compare_template_dir()
+			if regression_dir is not None and str(regression_dir) not in sys.path:
+				sys.path.insert(0, str(regression_dir))
+			from compare_template import create_comparison_plot  # type: ignore
+			for name, t, y_ref, y_sim, y_label, ref, outputs_h5 in plots:
+				create_comparison_plot(np.column_stack((t, y_ref)), np.column_stack((t, y_sim)),
+					f"{model}_{test_type}_test - {name}", str(outputs_dir / "plots"),
+					ref_file_path=str(ref), test_file_path=str(outputs_h5), executable_path=None,
+					y_label=y_label, executable_patterns=None)
+		except (Exception, SystemExit) as error:
+			print(f"WARN | {case} | plots not drawn ({error}); the verdict above stands", file=sys.stderr)
+	return code
 
 
 def main() -> int:
@@ -402,12 +395,19 @@ def main() -> int:
 			)
 			return 2
 
-	overall = 0
+	failed = []
 	for model, test_type in selections:
-		code = run_case(args.exe, model, test_type, args.tol, args.update_baseline, args.quiet, args.show, args.gui)
-		if code != 0:
-			overall = code
-	return overall
+		if run_case(args.exe, model, test_type, args.tol, args.update_baseline, args.quiet, args.show, args.gui) != 0:
+			failed.append(f"{model}/{test_type}")
+	done = len(selections) - len(failed)
+	if args.update_baseline:
+		# Baselines written are not comparisons; they are not counted as passed.
+		print(f"{done} of {len(selections)} baseline(s) written, not compared" +
+			(f"; failed: {', '.join(failed)}" if failed else ""))
+	else:
+		print(f"{done} of {len(selections)} case(s) passed" +
+			(f"; failed: {', '.join(failed)}" if failed else ""))
+	return 1 if failed else 0
 
 
 if __name__ == "__main__":

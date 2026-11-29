@@ -16,19 +16,33 @@ Calm-water nonlinear hydrostatics is reported for information.
 Reference values: stage 2a table in the theory doc. Reproduce with
   python tests/verification/utilities/nlfk_reference.py regular --h5 <sphere.h5>
       [--period 5.026548 --amplitudes 0.5 1.0] [--pto-damping 6.1e5 --amplitudes 1.0 2.5]
+
+Fit window: the last N_FIT_PERIODS periods before the configured end
+HeaveCase::t_end = 140 s with dt = 0.01 s (nlfk_sphere_heave.h:57, 60, 149;
+test_compare_nlfk_vs_reference_sphere_reg.cpp keeps the defaults). The loop
+stops at t < t_end - dt/2, so the last sample is within one step of t_end.
 """
 
-import json
 import sys
 from pathlib import Path
 
 sys.path.append(str(Path(__file__).parent.parent / "utilities"))
-from compare_template_internal import HAS_MATPLOTLIB, plot_comparison, write_comparison_status
+from compare_template_internal import (
+    HAS_MATPLOTLIB,
+    draw_plots,
+    load_history,
+    plot_comparison,
+    require_fit_window,
+    status_verdict,
+)
+from comparison_verdict import ComparisonInputError
 
 import numpy as np
 
 TEST_NAME = "compare_nlfk_vs_reference_sphere_reg"
 N_FIT_PERIODS = 10
+END_TIME = 140.0   # s, HeaveCase::t_end default, nlfk_sphere_heave.h:57
+TIME_STEP = 0.01   # s, HeaveCase::dt default, nlfk_sphere_heave.h:60
 AMP_TOL_PCT = 1.0
 PHASE_TOL_DEG = 2.0
 SIG_DIFF_PCT = 2.0
@@ -55,7 +69,7 @@ def read_header_value(path, key):
             parts = line.lstrip("#").split()
             if line.startswith("#") and len(parts) == 2 and parts[0] == key:
                 return float(parts[1])
-    raise KeyError(f"{key} not found in {path}")
+    raise ComparisonInputError(f"{key} not found in {path}")
 
 
 def fit_harmonic(t, y, w):
@@ -73,8 +87,8 @@ def main():
         sys.exit(1)
     base_dir = Path(sys.argv[1])
 
-    metrics = {}
-    failures = []
+    verdict = status_verdict(base_dir, TEST_NAME)
+    case_plots = []  # (tag, linear (t, z), NL FK Airy + Wheeler (t, z))
     lines = [
         "| Case | Model | Reference amp (m) | SEA-Stack amp (m) | Amp diff (%) | Phase diff (deg) | Checked |",
         "|---|---|---|---|---|---|---|",
@@ -87,12 +101,14 @@ def main():
         results = {}
         for model in MODELS:
             path = base_dir / f"{tag}_{model}_heave.txt"
-            if not path.exists():
-                failures.append(f"missing {path.name}")
+            try:
+                t, z = load_history(path, f"{tag} {model} heave")
+                w = read_header_value(path, "omega_rad_s")
+                require_fit_window(t, END_TIME, N_FIT_PERIODS, w, TIME_STEP, f"{tag} {model} heave")
+            except ComparisonInputError as e:
+                verdict.fail(str(e))
                 continue
-            w = read_header_value(path, "omega_rad_s")
-            data = np.loadtxt(path, comments="#")
-            results[model] = (data[:, 0], data[:, 1], *fit_harmonic(data[:, 0], data[:, 1], w))
+            results[model] = (t, z, *fit_harmonic(t, z, w))
 
         for i, model in enumerate(MODELS):
             if model not in results:
@@ -102,13 +118,16 @@ def main():
             amp_err = 100.0 * (amp / ref_amp - 1.0)
             ph_err = ph - ref_ph
             checked = model in CHECKED
-            metrics[f"{tag}_{model}_amp_m"] = amp
-            metrics[f"{tag}_{model}_amp_diff_pct"] = amp_err
-            metrics[f"{tag}_{model}_phase_diff_deg"] = ph_err
+            verdict.info(f"{tag}_{model}_amp_m", amp)
+            verdict.info(f"{tag}_{model}_amp_diff_pct", amp_err)
+            verdict.info(f"{tag}_{model}_phase_diff_deg", ph_err)
             lines.append(f"| {tag} | {model} | {ref_amp:.4f} | {amp:.4f} | {amp_err:+.2f} | {ph_err:+.2f} | "
                          f"{'yes' if checked else 'info'} |")
-            if checked and (abs(amp_err) > AMP_TOL_PCT or abs(ph_err) > PHASE_TOL_DEG):
-                failures.append(f"{tag} {model}: amplitude {amp_err:+.2f}%, phase {ph_err:+.2f} deg")
+            if checked:
+                verdict.compare(f"{tag} {model}: |amplitude difference| (%)", abs(amp_err),
+                                max_value=AMP_TOL_PCT, record=False)
+                verdict.compare(f"{tag} {model}: |phase difference| (deg)", abs(ph_err),
+                                max_value=PHASE_TOL_DEG, record=False)
 
         if "linear" not in results:
             continue
@@ -120,31 +139,32 @@ def main():
             significant = abs(ref_diff) > SIG_DIFF_PCT
             diff_lines.append(f"| {tag} | {model} | {ref_diff:+.2f} | {sea_diff:+.2f} | "
                               f"{'yes' if significant else 'info'} |")
-            metrics[f"{tag}_{model}_nl_minus_linear_pct"] = sea_diff
-            if significant and (np.sign(sea_diff) != np.sign(ref_diff)
-                                or abs(sea_diff - ref_diff) > DIFF_REL_TOL * abs(ref_diff)):
-                failures.append(f"{tag} {model}: NL FK - linear {sea_diff:+.2f}% vs reference {ref_diff:+.2f}%")
+            verdict.info(f"{tag}_{model}_nl_minus_linear_pct", sea_diff)
+            if significant:
+                verdict.require(np.sign(sea_diff) == np.sign(ref_diff)
+                                and abs(sea_diff - ref_diff) <= DIFF_REL_TOL * abs(ref_diff),
+                                f"{tag} {model}: NL FK - linear {sea_diff:+.2f}% vs reference {ref_diff:+.2f}%")
 
-        if HAS_MATPLOTLIB and "nlfk_airy_wheeler" in results:
-            t = results["linear"][0]
-            n = min(len(t), len(results["nlfk_airy_wheeler"][1]))
-            plot_comparison(t[:n], results["linear"][1][:n], results["nlfk_airy_wheeler"][1][:n],
-                            label_a="Linear", label_b="NL FK (Airy + Wheeler)",
-                            title=f"{TEST_NAME}: {tag}", y_label="Heave from equilibrium (m)",
-                            output_path=base_dir / "plots" / f"{tag}_heave.png")
+        if "nlfk_airy_wheeler" in results:
+            case_plots.append((tag, results["linear"][:2], results["nlfk_airy_wheeler"][:2]))
 
     summary = "\n".join(lines) + "\n\n" + "\n".join(diff_lines)
     print(summary)
     (base_dir / "summary.md").write_text(summary + "\n", encoding="utf-8")
 
-    passed = not failures
-    payload = write_comparison_status(str(base_dir), TEST_NAME, metrics, passed=passed)
-    if failures:
-        payload["note"] = "; ".join(failures)
-        (base_dir / "status.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")
-        print("\nFailures:\n  " + "\n  ".join(failures))
-    print(f"\n{TEST_NAME}: {'PASS' if passed else 'FAIL'}")
-    sys.exit(0 if passed else 1)
+    code = verdict.finish()
+
+    def plots():
+        for tag, (t, z_lin), (t_nl, z_nl) in case_plots:
+            n = min(len(t), len(t_nl))  # plot only; the verdict above uses the fitted amplitudes
+            plot_comparison(t[:n], z_lin[:n], z_nl[:n],
+                            label_a="Linear", label_b="NL FK (Airy + Wheeler)",
+                            title=f"{TEST_NAME}: {tag}", y_label="Heave from equilibrium (m)",
+                            output_path=base_dir / "plots" / f"{tag}_heave.png")
+
+    if HAS_MATPLOTLIB:
+        draw_plots(plots)
+    sys.exit(code)
 
 
 if __name__ == "__main__":

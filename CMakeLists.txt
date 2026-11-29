@@ -1059,6 +1059,7 @@ install(FILES
     "${_test_runner_dir}/run_tests.py"
     "${_test_runner_dir}/run_simulation.py"
     "${_test_runner_dir}/compare_results.py"
+    "${_test_runner_dir}/rms_metric.py"
     "${_test_runner_dir}/compare_template.py"
     "${_test_runner_dir}/generate_plots.py"
     "${_test_runner_dir}/requirements.txt"
@@ -1073,7 +1074,11 @@ else()
 endif()
 
 # Packaged compare_template.py imports plot_helpers from tests/utilities (flat install layout).
+# run_tests.py and compare_results.py take their verdict and the exact-grid check from
+# comparison_verdict.py and sampled_history.py, installed beside it.
 install(FILES "${CMAKE_SOURCE_DIR}/tests/utilities/plot_helpers.py"
+              "${CMAKE_SOURCE_DIR}/tests/utilities/comparison_verdict.py"
+              "${CMAKE_SOURCE_DIR}/tests/regression/utilities/sampled_history.py"
         DESTINATION tests/utilities COMPONENT runtime)
 
 # One-off fix for BEM files written by older Capytaine run_bem.py scripts (release notes).

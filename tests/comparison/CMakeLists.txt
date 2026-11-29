@@ -10,6 +10,8 @@ set(SEASTACK_SKIP_MISSING_PYTHON_DEPS 77)
 function(build_comparison_test TEST_GROUP TEST_NAME)
 
    message(STATUS "...${TEST_NAME} (comparison)")
+   # Registered cases, written to expected_cases.txt for the report gate.
+   set_property(GLOBAL APPEND PROPERTY SEASTACK_COMPARISON_CASES "${TEST_GROUP}/${TEST_NAME}")
 
    seastack_regression_case_id("${TEST_GROUP}" "${TEST_NAME}" CASE_ID)
    seastack_ctest_name(comparison "${TEST_GROUP}" "${CASE_ID}" RUN TEST_CTEST_RUN)
@@ -135,6 +137,11 @@ build_comparison_test(rm3  compare_linear_vs_hydraulic_pto_rm3_irreg)
 build_comparison_test(rm3  compare_radiation_methods_rm3_reg)
 build_comparison_test(rm3  compare_nlfk_float_rm3_reg)
 
+# The report gate requires a verdict from each registered case (model/test, one per line).
+get_property(_comparison_cases GLOBAL PROPERTY SEASTACK_COMPARISON_CASES)
+list(JOIN _comparison_cases "\n" _comparison_cases_text)
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/expected_cases.txt" "${_comparison_cases_text}\n")
+
 # Report output uses $<CONFIG> for multi-config generators (Python creates the directory).
 
 find_program(PANDOC_EXECUTABLE pandoc)
@@ -154,6 +161,7 @@ add_test(
         --output-dir ${CMAKE_BINARY_DIR}/bin/$<CONFIG>/results/tests/comparison/report
         --config $<CONFIG>
         ${_COMPARISON_REPORT_PDF_FLAG}
+        --exit-on-failure
 )
 
 if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.22")
