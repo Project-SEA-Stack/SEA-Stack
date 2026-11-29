@@ -11,6 +11,8 @@
  *   3. Multiple modes combined
  *   4. FromFitResult factory method
  *   5. ReconstructKernel verification
+ *   6. Fit report for a kernel that loses a mode: fitted-model and
+ *      retained-model R^2 are distinguished and the kernel is named
  *
  * ANALYTICAL SOLUTIONS:
  *   Exponential mode (z' = -α*z + b*v):
@@ -24,10 +26,13 @@
 
 #include <seastack/hydro/radiation/radiation_ss_model.h>
 #include <seastack/hydro/radiation/radiation_ss_fitter.h>
+#include "radiation/retained_model_report.h"
 
 #include <cmath>
 #include <iostream>
+#include <algorithm>
 #include <iomanip>
+#include <sstream>
 #include <string>
 
 // Simple test framework macros
@@ -358,6 +363,72 @@ bool TestFromFitResult() {
 }
 
 // =============================================================================
+// Test: a kernel whose fit loses a mode is reported with both R^2 values
+// =============================================================================
+bool TestRetainedModelReport() {
+    std::cout << "  Testing the report for a kernel that loses a mode..." << std::endl;
+
+    // Kernel K(t) = exp(-t). The "fit" adds an unstable mode (eigenvalue +0.5)
+    // with a small gain, which FromFitResult removes.
+    const double dt = 0.05;
+    const int n = 400;  // 20 s
+    Eigen::VectorXd K(n);
+    for (int k = 0; k < n; ++k) K(k) = std::exp(-k * dt);
+
+    StateSpaceFitResult fit;
+    fit.order = 2;
+    fit.A = Eigen::MatrixXd::Zero(2, 2);
+    fit.A(0, 0) = -1.0;
+    fit.A(1, 1) = 0.5;
+    fit.B = Eigen::VectorXd::Ones(2);
+    fit.C = Eigen::RowVectorXd(2);
+    fit.C << 1.0, 1e-3;
+    // R^2 of the fitted realisation, on the fitter's samples (as FitFromSVD).
+    {
+        StateSpaceOptions opts;
+        const int samples = std::min(n, opts.r2_num_samples);
+        const int step = std::max(1, n / samples);
+        const Eigen::VectorXd full = RadiationStateSpaceFitter::ReconstructKernel(fit, dt, n);
+        Eigen::VectorXd a(samples), b(samples);
+        for (int i = 0; i < samples; ++i) {
+            const int idx = std::min(i * step, n - 1);
+            a(i) = K(idx);
+            b(i) = full(idx);
+        }
+        fit.r2 = RadiationStateSpaceFitter::ComputeR2(a, b);
+    }
+    const RadiationStateSpaceModel retained = RadiationStateSpaceModel::FromFitResult(fit);
+    TEST_ASSERT(retained.total_states() == 1, "the unstable mode is removed");
+
+    const int r2_samples = StateSpaceOptions{}.r2_num_samples;
+    const double retained_r2 = RetainedModelR2(retained, K, dt, r2_samples);
+    TEST_ASSERT_NEAR(retained_r2, 1.0, 1e-12, "retained model reproduces exp(-t)");
+    TEST_ASSERT(fit.r2 < 0.9, "fitted-model R^2 includes the growing mode (got " + std::to_string(fit.r2) + ")");
+
+    const std::string report = RetainedModelReport("K(body1 heave <- body1 heave)", fit, retained, K, dt, r2_samples);
+    std::cout << "    " << report << std::endl;
+    TEST_ASSERT(report.find("kernel K(body1 heave <- body1 heave)") != std::string::npos, "kernel named");
+    TEST_ASSERT(report.find("keeps 1 of 2 fitted states") != std::string::npos, "both state counts");
+    std::ostringstream fitted;
+    fitted << "Fitted-model R^2 = " << fit.r2;
+    TEST_ASSERT(report.find(fitted.str()) != std::string::npos, "fitted-model R^2 labelled");
+    TEST_ASSERT(report.find("retained-model R^2 = 1 ") != std::string::npos, "retained-model R^2 labelled");
+
+    // No report when no state is removed, or when none remains.
+    StateSpaceFitResult stable = fit;
+    stable.A(1, 1) = -2.0;
+    TEST_ASSERT(RetainedModelReport("K", stable, RadiationStateSpaceModel::FromFitResult(stable), K, dt,
+                                    r2_samples).empty(),
+                "no report when every state is kept");
+    TEST_ASSERT(RetainedModelReport("K", fit, RadiationStateSpaceModel(), K, dt, r2_samples).empty(),
+                "no report when no state remains (reported as omitted elsewhere)");
+    TEST_ASSERT(std::isnan(RetainedModelR2(retained, K, dt, 0)), "no samples: R^2 not evaluated");
+
+    std::cout << "  PASSED" << std::endl;
+    return true;
+}
+
+// =============================================================================
 // Test: Invalid parameters throw
 // =============================================================================
 bool TestInvalidParameters() {
@@ -432,6 +503,7 @@ int main() {
     run_test("Reset", TestReset);
     run_test("FromFitResult", TestFromFitResult);
     run_test("InvalidParameters", TestInvalidParameters);
+    run_test("RetainedModelReport", TestRetainedModelReport);
 
     std::cout << "\n========================================" << std::endl;
     std::cout << "Results: " << passed << " passed, " << failed << " failed" << std::endl;

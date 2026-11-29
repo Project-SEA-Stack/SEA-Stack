@@ -18,7 +18,7 @@
  *  17. Two-frequency interpolation in Re/Im space
  *  18. Heading interpolation with force values
  *  19. Multi-body force independence
- *  20. n_theta=1 collapses to long-crested behavior
+ *  20. cos2s with n_theta <= 1 is rejected (no silent long-crested sea)
  *  21. 180-degree heading flip reverses surge force sign
  *  22. Old/new path equivalence: IRF-derived C/S vs freq-domain Re/Im
  *  23. BuildFromEtaFile: exact amplitude/phase recovery at Fourier frequencies
@@ -190,7 +190,7 @@ static bool test_sampler_bimodal() {
     SeaStateDefinition def;
     def.type = "irregular";
     def.n_omega = 32;
-    def.n_theta = 9;
+    def.n_theta = 15;  // s = 20 needs n_theta >= 14 for its variance
     def.seed = 42;
 
     SeaStatePartition p1;
@@ -1077,70 +1077,96 @@ static bool test_force_multibody() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Test 20: n_theta=1 collapses to long-crested behavior (Test H)
+// Test 20: cos2s with n_theta <= 1 is an error (it was silently long-crested)
 // ─────────────────────────────────────────────────────────────────────────────
 static bool test_ntheta1_equals_long_crested() {
-    const double Hs = 2.0, Tp = 8.0;
-    const int n_omega = 32;
-    const int seed = 123;
-
-    // Path 1: long-crested (spreading=none, n_theta=1)
-    SeaStateDefinition def1;
-    def1.type = "irregular";
-    def1.n_omega = n_omega;
-    def1.n_theta = 1;
-    def1.seed = seed;
-    SeaStatePartition p1;
-    p1.spectrum.type = "jonswap";
-    p1.spectrum.Hs = Hs;
-    p1.spectrum.Tp = Tp;
-    p1.spreading.type = "none";
-    p1.spreading.mean_direction_deg = 30.0;
-    def1.partitions.push_back(p1);
-    auto comp1 = ComponentSampler::Build(def1);
-
-    // Path 2: directional with n_theta=1 (spreading=cos2s but only 1 bin)
-    SeaStateDefinition def2;
-    def2.type = "irregular";
-    def2.n_omega = n_omega;
-    def2.n_theta = 1;
-    def2.seed = seed;
-    SeaStatePartition p2;
-    p2.spectrum.type = "jonswap";
-    p2.spectrum.Hs = Hs;
-    p2.spectrum.Tp = Tp;
-    p2.spreading.type = "cos2s";
-    p2.spreading.mean_direction_deg = 30.0;
-    p2.spreading.s = 12.0;
-    def2.partitions.push_back(p2);
-    auto comp2 = ComponentSampler::Build(def2);
-
-    TEST_ASSERT(comp1.size() == comp2.size(),
-                "n_theta=1: both paths should produce same number of components");
-
-    for (size_t i = 0; i < comp1.size(); ++i) {
-        TEST_NEAR(comp1[i].omega, comp2[i].omega, 1e-12,
-                  "n_theta=1: omega should match");
-        TEST_NEAR(comp1[i].direction, comp2[i].direction, 1e-12,
-                  "n_theta=1: direction should match");
-        TEST_NEAR(comp1[i].amplitude, comp2[i].amplitude, 1e-12,
-                  "n_theta=1: amplitude should match");
-        TEST_NEAR(comp1[i].phase, comp2[i].phase, 1e-12,
-                  "n_theta=1: phase should match");
+    for (int n_theta : {0, 1}) {
+        SeaStateDefinition def;
+        def.type = "irregular";
+        def.n_omega = 32;
+        def.n_theta = n_theta;
+        def.seed = 123;
+        SeaStatePartition p;
+        p.spectrum.type = "jonswap";
+        p.spectrum.Hs = 2.0;
+        p.spectrum.Tp = 8.0;
+        p.spreading.type = "cos2s";
+        p.spreading.mean_direction_deg = 30.0;
+        p.spreading.s = 12.0;
+        def.partitions.push_back(p);
+        std::string message;
+        try {
+            (void)ComponentSampler::Build(def);
+        } catch (const std::invalid_argument& e) {
+            message = e.what();
+        }
+        TEST_ASSERT(message.find("needs directional bins") != std::string::npos &&
+                        message.find("n_theta >= 11") != std::string::npos,
+                    "cos2s with n_theta=" + std::to_string(n_theta) + " rejected, naming n_theta >= 11: " + message);
     }
+    std::cout << "  PASSED: test_ntheta1_equals_long_crested (cos2s with n_theta <= 1 rejected)" << std::endl;
+    return true;
+}
 
-    // Also verify elevations match
-    auto field1 = LinearDirectionalWaveField(comp1, 0.0);
-    auto field2 = LinearDirectionalWaveField(comp2, 0.0);
-    Eigen::Vector3d pos(10.0, 5.0, 0.0);
-    for (double t : {0.0, 2.0, 5.0, 10.0}) {
-        double eta1 = field1.GetElevation(pos, t);
-        double eta2 = field2.GetElevation(pos, t);
-        TEST_NEAR(eta1, eta2, 1e-12,
-                  "n_theta=1: elevation should match at t=" + std::to_string(t));
+// ─────────────────────────────────────────────────────────────────────────────
+// Test 20b: the cos2s weights must carry the partition's variance (within 1e-4)
+// ─────────────────────────────────────────────────────────────────────────────
+static bool test_spreading_weight_sum_enforced() {
+    // (s, n_theta, accepted, smallest adequate n_theta): integer and non-integer
+    // s, even and odd n_theta. The smallest adequate values come from a direct
+    // search of the midpoint sum; non-integer s converges slowly.
+    struct Case {
+        double s;
+        int n_theta;
+        bool accepted;
+        int adequate;
+    };
+    const Case cases[] = {
+        {20.0, 9, false, 14},  {20.0, 13, false, 14}, {20.0, 14, true, 14}, {20.0, 15, true, 14},
+        {12.0, 10, false, 11}, {12.0, 11, true, 11},  {0.5, 64, false, 65},  {0.5, 65, true, 65},
+        {1.5, 10, false, 11},  {1.5, 11, true, 11},   {2.5, 12, true, 7},
+    };
+    for (const auto& c : cases) {
+        for (bool second_partition : {false, true}) {
+            SeaStateDefinition def;
+            def.type = "irregular";
+            def.n_omega = 16;
+            def.n_theta = c.n_theta;
+            def.seed = 7;
+            SeaStatePartition wind;
+            wind.spectrum.type = "jonswap";
+            wind.spectrum.Hs = 1.0;
+            wind.spectrum.Tp = 6.0;
+            wind.spreading.type = "none";
+            SeaStatePartition p;
+            p.spectrum.type = "jonswap";
+            p.spectrum.Hs = 2.0;
+            p.spectrum.Tp = 9.0;
+            p.spreading.type = "cos2s";
+            p.spreading.mean_direction_deg = 40.0;
+            p.spreading.s = c.s;
+            // The same check applies to a single sea and to each partition.
+            if (second_partition) def.partitions.push_back(wind);
+            def.partitions.push_back(p);
+            std::string message;
+            try {
+                (void)ComponentSampler::Build(def);
+            } catch (const std::invalid_argument& e) {
+                message = e.what();
+            }
+            const std::string label = "s=" + std::to_string(c.s) + " n_theta=" + std::to_string(c.n_theta) +
+                                      (second_partition ? " (second partition)" : "");
+            if (c.accepted) {
+                TEST_ASSERT(message.empty(), "accepted: " + label + " " + message);
+            } else {
+                TEST_ASSERT(message.find("directional weight sum") != std::string::npos &&
+                                message.find("n_theta >= " + std::to_string(c.adequate)) != std::string::npos,
+                            "rejected naming n_theta >= " + std::to_string(c.adequate) + ": " + label + " " +
+                                message);
+            }
+        }
     }
-
-    std::cout << "  PASSED: test_ntheta1_equals_long_crested" << std::endl;
+    std::cout << "  PASSED: test_spreading_weight_sum_enforced" << std::endl;
     return true;
 }
 
@@ -1492,6 +1518,7 @@ int main() {
     run(test_force_heading_interpolation);
     run(test_force_multibody);
     run(test_ntheta1_equals_long_crested);
+    run(test_spreading_weight_sum_enforced);
     run(test_heading_180_flip);
     run(test_old_new_equivalence);
     run(test_build_from_eta_file_exact_recovery);

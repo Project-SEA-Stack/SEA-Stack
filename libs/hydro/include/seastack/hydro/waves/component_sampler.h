@@ -25,8 +25,11 @@ class ComponentSampler {
     ///
     /// Handles all sea-state types:
     ///   - Regular:               1 component
-    ///   - Long-crested irregular: n_omega components (n_theta == 1)
+    ///   - Long-crested irregular: n_omega components (spreading "none")
     ///   - Directional irregular:  n_omega * n_theta components per partition
+    ///     (cos2s; n_theta >= 2 and the bins' weights must sum to 1 within
+    ///     1e-4, otherwise std::invalid_argument names the smallest adequate
+    ///     n_theta)
     ///   - Bimodal:               union of components from all partitions
     ///   - Eta-import:            components extracted via DFT from a time series
     [[nodiscard]] static std::vector<WaveComponent> Build(const SeaStateDefinition& def);

@@ -55,7 +55,7 @@ class HydroData;
 struct DofPairModel {
     int i;      ///< Output DOF index (0 to 6*num_bodies - 1)
     int j;      ///< Input DOF index (0 to 6*num_bodies - 1)
-    double r2;  ///< Fit quality (R²)
+    double r2;  ///< R² of the fitted realisation, before unstable or unpaired modes are removed
     RadiationStateSpaceModel model;  ///< The fitted model
 };
 
@@ -118,7 +118,8 @@ public:
     int zero_kernel_count() const { return zero_kernel_count_; }
     /// Non-zero kernels without a stable fit; their radiation term is omitted.
     int failed_fit_count() const { return failed_fit_count_; }
-    /// Fitted kernels whose best R^2 is below StateSpaceOptions::r2_threshold.
+    /// Fitted kernels whose fitted-model R^2 (before unstable or unpaired
+    /// modes are removed) is below StateSpaceOptions::r2_threshold.
     int below_threshold_count() const { return below_threshold_count_; }
     /// States of the fitted realisations dropped as unstable or unpaired.
     int omitted_state_count() const { return omitted_state_count_; }

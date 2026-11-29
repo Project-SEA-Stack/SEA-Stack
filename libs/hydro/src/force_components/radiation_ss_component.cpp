@@ -36,6 +36,7 @@
  *********************************************************************/
 
 #include <seastack/hydro/force_components/radiation_ss_component.h>
+#include "../radiation/retained_model_report.h"
 #include <seastack/hydro/heading_frame.h>
 #include <seastack/hydro/hydro_data.h>
 #include <seastack/infra/logging.h>
@@ -123,6 +124,7 @@ void RadiationStateSpaceComponent::InitializeFromRirf(const HydroData& file_info
     omitted_state_count_ = 0;
     double worst_r2 = 2.0;
     std::string worst_pair;
+    int reduced_kernels = 0;  // retained model has fewer states than the fit
 
     // Iterate over all DOF pairs (i,j)
     for (int i = 0; i < num_dofs_; ++i) {
@@ -161,15 +163,22 @@ void RadiationStateSpaceComponent::InitializeFromRirf(const HydroData& file_info
             omitted_state_count_ += result.order - model.total_states();
             if (model.total_states() == 0) {
                 ++failed_fit_count_;
-                LOG_WARNING("State-space radiation: every mode of the fit for kernel " << pair
-                            << " is unstable or unpaired; this radiation term is omitted.");
+                LOG_WARNING("State-space radiation: kernel " << pair << " keeps 0 of " << result.order
+                            << " fitted states (every mode is unstable or unpaired; fitted-model R^2 = "
+                            << result.r2 << "; no retained model, so no retained-model R^2); "
+                            << "this radiation term is omitted.");
                 continue;
+            }
+            if (model.total_states() < result.order) {
+                ++reduced_kernels;
+                LOG_WARNING(RetainedModelReport(pair, result, model, K, dt, options_.r2_num_samples));
             }
             if (result.r2 < options_.r2_threshold) {
                 ++below_threshold_count_;
-                LOG_WARNING("State-space radiation: kernel " << pair << " best fit R^2 = " << result.r2
+                LOG_WARNING("State-space radiation: kernel " << pair << " fitted-model R^2 = " << result.r2
                             << " at order " << result.order << " (max_order " << options_.max_order
-                            << ") is below r2_threshold " << options_.r2_threshold << "; the fit is used.");
+                            << ", before unstable or unpaired modes are removed) is below r2_threshold "
+                            << options_.r2_threshold << "; the fit is used.");
             }
             if (result.r2 < worst_r2) {
                 worst_r2 = result.r2;
@@ -196,9 +205,11 @@ void RadiationStateSpaceComponent::InitializeFromRirf(const HydroData& file_info
             << fitted_count << " kernels fitted, "
             << zero_kernel_count_ << " zero, "
             << failed_fit_count_ << " without a retained model, "
-            << total_modes() << " modes (" << omitted_state_count_ << " unstable or unpaired states omitted)";
+            << total_modes() << " modes (" << omitted_state_count_ << " unstable or unpaired states omitted; "
+            << reduced_kernels << " kernels keep fewer states than fitted)";
         if (fitted_count > 0) {
-            oss << ", R² range: [" << min_r2() << ", " << max_r2() << "] (lowest " << worst_pair << "), "
+            // R² of each fitted realisation, before unstable or unpaired modes are removed.
+            oss << ", fitted-model R² range: [" << min_r2() << ", " << max_r2() << "] (lowest " << worst_pair << "), "
                 << below_threshold_count_ << " below r2_threshold " << options_.r2_threshold;
         }
         LOG_INFO(oss.str());

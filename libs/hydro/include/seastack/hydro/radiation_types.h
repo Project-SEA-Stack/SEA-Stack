@@ -141,7 +141,10 @@ struct StateSpaceOptions {
      * It does not select or reject fits: the fitter tries every order up to
      * max_order and keeps the one with the best R² (higher orders can add
      * fast-decaying poles that improve transient accuracy). Each kernel whose
-     * best fit is below the target is reported with its R² and order.
+     * best fit is below the target is reported with its R² and order. That
+     * R² describes the fitted model before unstable and unpaired modes are
+     * removed; a kernel that loses modes is reported with both state counts
+     * and the R² of the retained model.
      * Default: 0.95.
      */
     double r2_threshold = 0.95;

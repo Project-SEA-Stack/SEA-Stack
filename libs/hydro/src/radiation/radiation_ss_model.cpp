@@ -24,10 +24,13 @@
 
 #include <seastack/hydro/radiation/radiation_ss_model.h>
 #include <seastack/hydro/radiation/radiation_ss_fitter.h>
+#include "retained_model_report.h"
 
 #include <cmath>
 #include <complex>
 #include <algorithm>
+#include <limits>
+#include <sstream>
 #include <stdexcept>
 
 namespace seastack::hydro {
@@ -253,6 +256,38 @@ Eigen::VectorXd RadiationStateSpaceModel::ReconstructKernel(double dt, int num_s
     }
 
     return K;
+}
+
+double RetainedModelR2(const RadiationStateSpaceModel& retained, const Eigen::VectorXd& K, double dt,
+                       int r2_num_samples) {
+    const int N = static_cast<int>(K.size());
+    if (N < 1 || r2_num_samples < 1) return std::numeric_limits<double>::quiet_NaN();
+    // Same subsample as RadiationStateSpaceFitter::FitFromSVD.
+    const int r2_samples = std::min(N, r2_num_samples);
+    const int step = std::max(1, N / r2_samples);
+    const Eigen::VectorXd K_model = retained.ReconstructKernel(dt, N);
+    Eigen::VectorXd K_sub(r2_samples);
+    Eigen::VectorXd K_model_sub(r2_samples);
+    for (int i = 0; i < r2_samples; ++i) {
+        const int idx = std::min(i * step, N - 1);
+        K_sub(i) = K(idx);
+        K_model_sub(i) = K_model(idx);
+    }
+    return RadiationStateSpaceFitter::ComputeR2(K_sub, K_model_sub);
+}
+
+std::string RetainedModelReport(const std::string& kernel, const StateSpaceFitResult& fit,
+                                const RadiationStateSpaceModel& retained, const Eigen::VectorXd& K, double dt,
+                                int r2_num_samples) {
+    const int kept = retained.total_states();
+    if (kept <= 0 || kept >= fit.order) return {};
+    std::ostringstream oss;
+    oss << "State-space radiation: kernel " << kernel << " keeps " << kept << " of " << fit.order
+        << " fitted states (" << fit.order - kept << " unstable or unpaired removed). Fitted-model R^2 = " << fit.r2
+        << " (all " << fit.order << " states); retained-model R^2 = "
+        << RetainedModelR2(retained, K, dt, r2_num_samples)
+        << " (the model that is simulated; diagnostic only).";
+    return oss.str();
 }
 
 }  // namespace seastack::hydro

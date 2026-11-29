@@ -9,6 +9,7 @@ import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
 import yaml
 import io
+import math
 from ruamel.yaml import YAML
 from scipy import integrate
 from scipy.optimize import minimize, minimize_scalar
@@ -507,6 +508,73 @@ def fit_cos2s_spread(measured_D, thetas, theta_mean, d_theta):
     return s_fit, sse(s_fit), hit_bound
 
 
+# Directional resolution, by the rule SEA-Stack applies when it builds the wave
+# components (libs/hydro/src/waves/component_sampler.cpp): for each cos2s partition,
+# the n_theta equal bins centred on its mean direction must carry its variance,
+# |sum_j D(theta_j) dtheta - 1| <= 1e-4. This is a check of total variance only; it
+# does not say that the bins resolve the shape of the directional lobe.
+SPREADING_WEIGHT_TOLERANCE = 1e-4
+DEFAULT_N_THETA = 21
+
+
+def cos2s_normalization(s):
+    """C_s = Gamma(s+1) / (2 sqrt(pi) Gamma(s+0.5)), as Cos2sNormalization."""
+    if s + 1.0 > 170.0:
+        return math.exp(math.lgamma(s + 1.0) - math.lgamma(s + 0.5)) / (2.0 * math.sqrt(math.pi))
+    return math.gamma(s + 1.0) / (2.0 * math.sqrt(math.pi) * math.gamma(s + 0.5))
+
+
+def cos2s_weight_sum(s, n_theta):
+    """Midpoint sum of D(theta_j) dtheta over n_theta equal bins on one turn."""
+    d_theta = 2.0 * math.pi / n_theta
+    c_s = cos2s_normalization(s)
+    total = 0.0
+    for j in range(n_theta):
+        cos_val = math.cos(math.remainder(0.5 * (-math.pi + (j + 0.5) * d_theta), math.pi))
+        if cos_val > 0.0:
+            total += c_s * cos_val ** (2.0 * s) * d_theta
+    return total
+
+
+def n_theta_adequate(s_values, n_theta):
+    """True when n_theta passes SEA-Stack's check for every cos2s s."""
+    return n_theta >= 2 and all(
+        abs(cos2s_weight_sum(s, n_theta) - 1.0) <= SPREADING_WEIGHT_TOLERANCE for s in s_values)
+
+
+def resolve_n_theta(s_values, requested):
+    """n_theta to write and a description of how it was chosen.
+
+    Without --n_theta: the default when it is adequate, otherwise the smallest
+    adequate value above it. An explicit --n_theta is never changed: if it is
+    inadequate the writer stops (returns None) and the message says what to use.
+    """
+    if any(not s > 0.0 for s in s_values):
+        return None, (f"cos2s s must be positive as written (two decimals); got "
+                      f"{', '.join(f'{s:g}' for s in s_values)}. Use --spread values of at least 0.01.")
+    if requested is not None:
+        if n_theta_adequate(s_values, requested):
+            return requested, "--n_theta"
+        smallest = 2
+        while not n_theta_adequate(s_values, smallest) and smallest < 100000:
+            smallest += 1
+        return None, (f"--n_theta {requested} is too coarse for cos2s s = "
+                      f"{', '.join(f'{s:g}' for s in s_values)}: SEA-Stack requires the directional "
+                      f"bins to carry each partition's variance to within "
+                      f"{SPREADING_WEIGHT_TOLERANCE:g}. Use --n_theta {smallest} or more, or omit "
+                      f"--n_theta to use {DEFAULT_N_THETA}, or the smallest adequate value above it.")
+    n_theta = DEFAULT_N_THETA
+    while not n_theta_adequate(s_values, n_theta):
+        n_theta += 1
+        if n_theta > 100000:
+            return None, (f"no n_theta up to 100000 carries the variance of cos2s s = "
+                          f"{', '.join(f'{s:g}' for s in s_values)}")
+    if n_theta == DEFAULT_N_THETA:
+        return n_theta, f"default {DEFAULT_N_THETA}"
+    return n_theta, (f"raised from the default {DEFAULT_N_THETA}: the smallest value that carries "
+                     f"each partition's variance to within {SPREADING_WEIGHT_TOLERANCE:g}")
+
+
 # ========== End spectrum helper functions ==========
 
 def find_simulation_yaml(hydro_path):
@@ -766,8 +834,11 @@ parser.add_argument(
 parser.add_argument(
     "--n_theta",
     type=int,
-    default=21,
-    help="[--partitions] Number of directional bins written to waves.discretization.n_theta. Default: 21"
+    default=None,
+    help="[--partitions] Number of directional bins written to waves.discretization.n_theta. Default: 21, "
+         "raised to the smallest adequate value when the partitions' cos2s s need more bins to carry "
+         "their variance (the check SEA-Stack applies). An explicit value is not changed; if it is "
+         "too coarse the writer stops and names the value to use."
 )
 parser.add_argument(
     "--spread",
@@ -2198,6 +2269,16 @@ def main():
         # Only --partitions writes; --plot_wavedirection_cos is plot-only
         wave_partitions = partition_specs if args.partitions is not None else []
 
+        # Directional bins: checked (and, by default, chosen) by SEA-Stack's own rule,
+        # so the file written is one that SEA-Stack accepts.
+        n_theta_chosen, n_theta_source = resolve_n_theta(
+            [p['spreading']['s'] for p in partition_specs], args.n_theta)
+        if n_theta_chosen is None:
+            print(f"ERROR: {n_theta_source}")
+            exit(1)
+        args.n_theta = n_theta_chosen
+        print(f"  n_theta = {n_theta_chosen} ({n_theta_source})")
+
         if args.plot_wavedirection_cos is not None or args.partitions is not None:
             n_theta_ss = int(args.n_theta)
 
@@ -2531,7 +2612,7 @@ def main():
         print(f"  ramp_duration: {ramp} s ({ramp_source})")
         if depth is not None:
             print(f"  depth: {depth} m ({depth_source})")
-        print(f"  discretization: n_omega={args.n_omega}, n_theta={args.n_theta} "
+        print(f"  discretization: n_omega={args.n_omega}, n_theta={args.n_theta} ({n_theta_source}) "
               f"-> {args.n_omega * args.n_theta * len(wave_partitions)} wave components")
         for i, p in enumerate(wave_partitions, 1):
             print(f"  partition {i}: Hs={p['Hs']} m, Tp={p['Tp']} s, gamma={p['gamma']}, "

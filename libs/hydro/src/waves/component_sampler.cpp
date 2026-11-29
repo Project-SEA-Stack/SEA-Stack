@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <iomanip>
 #include <iterator>
 #include <limits>
 #include <random>
@@ -43,6 +44,44 @@ std::pair<double, double> FindPeakOmegaRange(
 }  // namespace
 
 namespace seastack::hydro {
+namespace {
+
+/// Largest admissible |sum_j D(theta_j) dtheta - 1| for cos-2s directional
+/// bins. The sum is the fraction of the partition's variance that the bins
+/// carry, so 1e-4 is a variance error of 0.01 % (Hs error 0.005 %): about eight
+/// times below the frequency discretisation's own variance error (7.8e-4 to 4.9e-3
+/// for the default ranges) and far above round-off (about 1e-15).
+constexpr double kSpreadingWeightTolerance = 1e-4;
+
+/// Midpoint sum of D(theta_j) dtheta over n_theta equal bins on one turn,
+/// centred on the mean direction (as SamplePartition builds them).
+double Cos2sWeightSum(double s, int n_theta) {
+    const double d_theta = (2.0 * M_PI) / static_cast<double>(n_theta);
+    double sum = 0.0;
+    for (int j = 0; j < n_theta; ++j) {
+        sum += Cos2sSpreading(-M_PI + (static_cast<double>(j) + 0.5) * d_theta, 0.0, s) * d_theta;
+    }
+    return sum;
+}
+
+/// Smallest n_theta >= 2 whose weight sum is within the tolerance, by direct
+/// search: the sqrt(s ln(2/eps)) estimate does not hold for small non-integer
+/// s (s = 0.5 needs 65 bins). 0 if none up to kMaxSearch.
+int SmallestAdequateNTheta(double s) {
+    constexpr int kMaxSearch = 100000;
+    for (int n = 2; n <= kMaxSearch; ++n) {
+        if (std::abs(Cos2sWeightSum(s, n) - 1.0) <= kSpreadingWeightTolerance) return n;
+    }
+    return 0;
+}
+
+std::string AdequateNThetaText(double s) {
+    const int n = SmallestAdequateNTheta(s);
+    return n > 0 ? "use n_theta >= " + std::to_string(n)
+                 : "no n_theta up to 100000 is adequate";
+}
+
+}  // namespace
 
 std::vector<WaveComponent> ComponentSampler::Build(const SeaStateDefinition& def) {
     // Eta-import path takes precedence when an eta file is specified.
@@ -170,7 +209,15 @@ std::vector<WaveComponent> ComponentSampler::SamplePartition(
             std::to_string(spread.s) + ")");
     }
 
-    const bool is_long_crested = (spread_type == "none" || spread_type.empty() || n_theta <= 1);
+    const bool is_long_crested = (spread_type == "none" || spread_type.empty());
+    if (!is_long_crested && n_theta <= 1) {
+        // Previously this sea was silently long-crested.
+        std::ostringstream msg;
+        msg << "ComponentSampler: cos2s spreading (s=" << spread.s << ") needs directional bins, but n_theta="
+            << n_theta << "; " << AdequateNThetaText(spread.s)
+            << ", or set spreading type 'none' for a long-crested sea";
+        throw std::invalid_argument(msg.str());
+    }
 
     const double theta_mean = spread.mean_direction_deg * kDegToRad;
 
@@ -191,9 +238,23 @@ std::vector<WaveComponent> ComponentSampler::SamplePartition(
         d_thetas.resize(n_theta, d_theta);
         D_vals.resize(n_theta);
 
+        double weight_sum = 0.0;
         for (int j = 0; j < n_theta; ++j) {
             thetas[j] = theta_min + (static_cast<double>(j) + 0.5) * d_theta;
             D_vals[j] = Cos2sSpreading(thetas[j], theta_mean, spread.s);
+            weight_sum += D_vals[j] * d_thetas[j];
+        }
+        // The bins must carry the partition's variance; the weights are not
+        // rescaled to hide an inadequate resolution. This checks energy only,
+        // not that the directional shape is resolved.
+        if (!(std::abs(weight_sum - 1.0) <= kSpreadingWeightTolerance)) {
+            std::ostringstream msg;
+            msg << "ComponentSampler: cos2s spreading with s=" << spread.s << " and n_theta=" << n_theta
+                << " gives a directional weight sum of " << std::setprecision(10) << weight_sum
+                << " (|sum - 1| = " << std::scientific << std::setprecision(3) << std::abs(weight_sum - 1.0)
+                << " > " << kSpreadingWeightTolerance << "), so the sea state's variance would be off by that fraction; "
+                << AdequateNThetaText(spread.s);
+            throw std::invalid_argument(msg.str());
         }
     }
 

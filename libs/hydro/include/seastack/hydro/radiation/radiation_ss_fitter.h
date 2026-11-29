@@ -60,7 +60,10 @@ struct StateSpaceFitResult {
     Eigen::RowVectorXd C;   ///< Output vector [1 × order]
     double D = 0.0;         ///< Feedthrough scalar (usually 0 for radiation)
 
-    double r2 = 0.0;        ///< Coefficient of determination (fit quality, 0-1)
+    /// Coefficient of determination of this realisation with all `order`
+    /// states, before RadiationStateSpaceModel::FromFitResult removes
+    /// unstable and unpaired modes.
+    double r2 = 0.0;
     int order = 0;          ///< State-space order (dimension of A)
 
     /**

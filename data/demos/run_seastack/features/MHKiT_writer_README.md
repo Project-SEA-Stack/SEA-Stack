@@ -566,6 +566,8 @@ Discretization for directional waves written to `waves.discretization` (defaults
 
 **Used with:** `--partitions`
 
+SEA-Stack stops on a cos2s partition whose `n_theta` directional bins do not carry its variance: the midpoint sum of the spreading function over the bins must lie within 1e-4 of 1. This is a check of total variance, not of how well the bins resolve the shape of the lobe. Very broad (`s` of 0.8 or less) and very narrow (`s` above 45.7) spreading need more than 21 bins. Without `--n_theta`, the writer applies the same check to every partition and writes 21, or the smallest value above 21 that passes, and prints the value and the reason. An explicit `--n_theta` is written as given; if it fails the check, the writer stops, names the smallest value that passes, and leaves the YAML unchanged.
+
 While `s` controls how concentrated the spread of each lobe is, n_theta bins span the full circle centered on each partition's direction, controlling how finely SEA-Stack samples it. A narrow lobe (high s) wastes most of its bins on near-zero directions, whereas n_omega bins are spaced linearly in Hz across 0.25/Tp_max to 4.0/Tp_min, taken from the partition peak periods. Total wave components are n_omega × n_theta × partitions, all evaluated per surface vertex per frame, so this is the main cost knob. Mixing a short-period wind sea with a long-period swell widens that range and coarsens resolution at the swell peak, and linear spacing makes the sea repeat every 1/df seconds — it is recommended to pick n_omega so that exceeds your simulation.end_time.
 
 **Example:**
