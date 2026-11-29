@@ -26,7 +26,7 @@
 #include <stdexcept>
 
 #ifdef _WIN32
-#  include <seastack/core/windows_argv.h>
+#  include <seastack/core/internal/windows_argv.h>
 #  ifndef WIN32_LEAN_AND_MEAN
 #    define WIN32_LEAN_AND_MEAN
 #  endif
@@ -266,9 +266,20 @@ bool ChildAlreadyExited(ChildProcess& child) {
 #endif
 }
 
-/// Release the owned process tree. A normal shutdown request precedes this.
-void TerminateChild(ChildProcess& child) {
+bool AllFinite(const std::vector<double>& values) {
+    return std::all_of(values.begin(), values.end(), [](double x) { return std::isfinite(x); });
+}
+
+/// Release the owned process tree.
+///
+/// POSIX: when `graceful` (the module acknowledged `shutdown`), SIGTERM goes
+/// to the process group and the module has kGracefulExit to exit before
+/// SIGKILL; otherwise (error and timeout paths) SIGKILL is sent at once. The
+/// leader is not reaped until after the group SIGKILL, so its process-group ID
+/// cannot be reused in between. Windows closes the job object in both cases.
+void TerminateChild(ChildProcess& child, bool graceful = false) {
 #ifdef _WIN32
+    (void)graceful;
     if (child.running) {
         CloseHandle(child.job);  // KILL_ON_JOB_CLOSE includes descendants.
         WaitForSingleObject(child.pi.hProcess, 2000);
@@ -279,6 +290,17 @@ void TerminateChild(ChildProcess& child) {
 #else
     if (child.pid > 0) {
         int status = 0;
+        if (graceful && kill(-child.pid, SIGTERM) == 0) {
+            constexpr auto kGracefulExit = std::chrono::seconds(1);
+            const auto deadline = std::chrono::steady_clock::now() + kGracefulExit;
+            siginfo_t info{};
+            while (std::chrono::steady_clock::now() < deadline) {
+                info.si_pid = 0;
+                if (waitid(P_PID, child.pid, &info, WEXITED | WNOHANG | WNOWAIT) == 0 && info.si_pid == child.pid)
+                    break;
+                usleep(10000);
+            }
+        }
         kill(-child.pid, SIGKILL);
         while (waitpid(child.pid, &status, 0) < 0 && errno == EINTR) {}
         child.pid = -1;
@@ -299,7 +321,7 @@ ChildProcess SpawnChild(const std::vector<std::string>& command,
 #ifdef _WIN32
     std::vector<std::wstring> args;
     for (const auto& arg : command) args.push_back(std::filesystem::u8path(arg).wstring());
-    auto cmdline = WindowsCommandLine(args);
+    auto cmdline = seastack::internal::WindowsCommandLine(args);
     const auto cwd = std::filesystem::u8path(working_directory).wstring();
     STARTUPINFOW si{};
     si.cb = sizeof(si);
@@ -471,31 +493,32 @@ std::string IpcExternalForceModel::RecvReply() {
     }
 }
 
-/// Parse `"status":"ok"` (or raise with the child's error message).
-void IpcExternalForceModel::RequireOk(const std::string& reply,
-                                      const char* context) {
-    std::string status;
-    std::string message;
-    if (!protocol::ParseStatusReply(reply, status, message)) {
-        CloseSession();
-        throw std::runtime_error(std::string(context) +
-                                 ": malformed IPC reply");
+/// One reply, checked once: a malformed reply or a status other than "ok"
+/// ends the session. An error status never yields outputs.
+protocol::Reply IpcExternalForceModel::ReceiveReply(const char* context) {
+    const std::string text = RecvReply();
+    protocol::Reply reply;
+    std::string error = protocol::ParseReply(text, reply);
+    if (error.empty() && !reply.has_status) error = "no \"status\" member";
+    // NaN/Infinity in `out` is a controller's hold value: only in an evaluate
+    // reply (where a force or torque module's outputs are checked below).
+    if (error.empty() && reply.has_out && std::string(context) != "evaluate" && !AllFinite(reply.out)) {
+        error = "non-finite \"out\" in a " + std::string(context) + " reply";
     }
-    if (status != "ok") {
+    if (!error.empty()) {
+        CloseSession();
+        throw std::runtime_error(std::string(context) + ": malformed IPC reply (" + error + ")");
+    }
+    for (auto& line : reply.log) {
+        pending_log_.push_back(std::move(line));
+    }
+    reply.log.clear();
+    if (reply.status != "ok") {
         CloseSession();
         throw std::runtime_error(std::string(context) + ": " +
-                                 (message.empty() ? status : message));
+                                 (reply.message.empty() ? reply.status : reply.message));
     }
-}
-
-/// Keep any optional `log` lines from a reply for TakeLogLines().
-void IpcExternalForceModel::CollectLogLines(const std::string& reply) {
-    std::vector<std::string> lines;
-    if (protocol::ExtractStringArrayField(reply, "log", lines)) {
-        for (auto& line : lines) {
-            pending_log_.push_back(std::move(line));
-        }
-    }
+    return reply;
 }
 
 std::vector<std::string> IpcExternalForceModel::TakeLogLines() {
@@ -551,17 +574,13 @@ ExternalMeta IpcExternalForceModel::Initialize(const ExternalInit& init) try {
 
     const std::string req = protocol::MakeInitializeRequest(init);
     SendRequest(req);
-    const std::string reply = RecvReply();
-    CollectLogLines(reply);
-    RequireOk(reply, "initialize");
+    const protocol::Reply reply = ReceiveReply("initialize");
 
     const auto version_error = protocol::VersionReplyError(reply);
     if (!version_error.empty()) throw std::runtime_error(version_error);
 
-    ExternalMeta meta;
-    protocol::ParseInitializeReply(reply, meta);
     initialized_ = true;
-    return meta;
+    return reply.meta;
 } catch (...) {
     CloseSession();
     throw;
@@ -580,12 +599,11 @@ void IpcExternalForceModel::Evaluate(double time,
     const std::string req =
         protocol::MakeEvaluateRequest(time, last_dt_, in);
     SendRequest(req);
-    const std::string reply = RecvReply();
-    CollectLogLines(reply);
-    RequireOk(reply, "evaluate");
-    if (!protocol::ParseEvaluateReply(reply, out)) {
-        throw std::runtime_error("evaluate: missing/invalid out array");
+    protocol::Reply reply = ReceiveReply("evaluate");
+    if (!reply.has_out) {
+        throw std::runtime_error("evaluate: reply has no out array");
     }
+    out = std::move(reply.out);
     if (static_cast<int>(out.size()) != init_.n_outputs) {
         throw std::runtime_error("evaluate: unexpected output size");
     }
@@ -606,7 +624,7 @@ void IpcExternalForceModel::Reset() {
         return;
     }
     SendRequest(protocol::MakeSimpleOpRequest("reset"));
-    RequireOk(RecvReply(), "reset");
+    ReceiveReply("reset");
 }
 
 /// Optional co-sim hook: accept the last Evaluate as committed (often a no-op).
@@ -615,7 +633,7 @@ void IpcExternalForceModel::Commit() {
         return;
     }
     SendRequest(protocol::MakeSimpleOpRequest("commit"));
-    RequireOk(RecvReply(), "commit");
+    ReceiveReply("commit");
 }
 
 /// Optional co-sim hook: discard tentative state from the last Evaluate.
@@ -624,36 +642,48 @@ void IpcExternalForceModel::Rollback() {
         return;
     }
     SendRequest(protocol::MakeSimpleOpRequest("rollback"));
-    RequireOk(RecvReply(), "rollback");
+    ReceiveReply("rollback");
 }
 
-/// Send shutdown (best-effort), close sockets, and terminate the child process.
+/// Send shutdown, close sockets, and terminate the child process. A module that
+/// acknowledges `shutdown` with "ok" is given a bounded time to exit (POSIX); it
+/// must finish its own work before it replies. A missing, malformed or non-"ok"
+/// reply ends the session at once and is then reported (std::runtime_error).
 void IpcExternalForceModel::Shutdown() {
     if (shutdown_) {
         return;
     }
     shutdown_ = true;
-    if (initialized_ && impl_->client_sock != kInvalidSocket) {
-        try {
-            SendRequest(protocol::MakeSimpleOpRequest("shutdown"));
-            // Ignore reply failures — the child may already be exiting.
-            try {
-                (void)RecvReply();
-            } catch (...) {
-            }
-        } catch (...) {
-        }
+    if (!initialized_ || impl_->client_sock == kInvalidSocket) {
+        CloseSession();
+        return;
     }
-    CloseSession();
+    std::string failure;
+    try {
+        SendRequest(protocol::MakeSimpleOpRequest("shutdown"));
+        protocol::Reply reply;
+        std::string error = protocol::ParseReply(RecvReply(), reply);
+        if (error.empty() && !reply.has_status) error = "no \"status\" member";
+        if (error.empty() && reply.has_out && !AllFinite(reply.out)) error = "non-finite \"out\" in a shutdown reply";
+        if (!error.empty()) {
+            failure = "malformed IPC reply (" + error + ")";
+        } else if (reply.status != "ok") {
+            failure = reply.message.empty() ? reply.status : reply.message;
+        }
+    } catch (const std::exception& e) {
+        failure = e.what();
+    }
+    CloseSession(failure.empty());
+    if (!failure.empty()) throw std::runtime_error("shutdown: " + failure);
 }
 
-void IpcExternalForceModel::CloseSession() {
+void IpcExternalForceModel::CloseSession(bool graceful) {
     shutdown_ = true;
     CloseSocket(impl_->client_sock);
     impl_->client_sock = kInvalidSocket;
     CloseSocket(impl_->listen_sock);
     impl_->listen_sock = kInvalidSocket;
-    TerminateChild(impl_->child);
+    TerminateChild(impl_->child, graceful);
     initialized_ = false;
 }
 

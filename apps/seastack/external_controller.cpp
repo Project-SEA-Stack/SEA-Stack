@@ -723,6 +723,10 @@ ExternalController::ExternalController(
     LogChannelSummary();
 }
 
+void ExternalController::Shutdown() {
+    if (model_) model_->Shutdown();
+}
+
 ExternalController::~ExternalController() {
     if (model_) {
         try {

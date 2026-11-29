@@ -55,6 +55,11 @@ class ExternalPtoAttachment {
 
     explicit operator bool() const { return static_cast<bool>(impl_); }
 
+    /// End the module's session at the end of a run. Throws if the module's
+    /// shutdown reply is missing, malformed or not "ok" (the destructor only
+    /// cleans up).
+    void Shutdown();
+
   private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

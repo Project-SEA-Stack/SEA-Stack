@@ -139,6 +139,10 @@ class ExternalController {
                        std::unique_ptr<seastack::external::IExternalForceModel> model = nullptr);
     ~ExternalController();
 
+    /// End the module's session at the end of a run. Throws if the module's
+    /// shutdown reply is missing, malformed or not "ok".
+    void Shutdown();
+
     ExternalController(const ExternalController&) = delete;
     ExternalController& operator=(const ExternalController&) = delete;
 

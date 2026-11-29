@@ -197,6 +197,12 @@ def cases() -> List[Case]:
         Case("sys_exit_in_step",
              step_body="import sys\nsys.exit(3)",
              expect=("failed at t = 0", "exited")),
+        Case("exception_in_shutdown",
+             script=GOOD_STEP.format(body=_indent("return None")).replace(
+                 "    def step(self, state):",
+                 "    def shutdown(self):\n        raise RuntimeError(\"could not save state\")\n\n"
+                 "    def step(self, state):"),
+             expect=("shutdown", "could not save state")),
         Case("hang_times_out", timeout_ms=1000,
              step_body="import time\ntime.sleep(30)\nreturn None",
              expect=("timeout",)),

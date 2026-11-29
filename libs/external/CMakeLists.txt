@@ -14,6 +14,9 @@ target_include_directories(seastack_external
     PUBLIC
         "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
         "$<INSTALL_INTERFACE:include>"
+    PRIVATE
+        # Internal utilities (windows_argv.h); not installed or exported.
+        "${PROJECT_SOURCE_DIR}/libs/core/internal"
 )
 
 target_link_libraries(seastack_external

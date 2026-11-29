@@ -111,6 +111,8 @@ class ExternalPtoModel : public seastack::pto::IPTOModel {
     double ComputeForce(const ExternalPtoState& state);
 
     void Reset();
+    /// Shut the module down; passes on the model's exception for an
+    /// unconfirmed shutdown.
     void Shutdown();
 
     int evaluate_call_count() const { return evaluate_call_count_; }

@@ -99,6 +99,8 @@ class IExternalForceModel {
     virtual void Rollback() {}
 
     /// Tear down the module (close sockets, join process, free FMU).
+    /// May throw std::runtime_error when the module does not confirm the
+    /// shutdown (resources are released first); a run treats this as an error.
     virtual void Shutdown() = 0;
 
     /// Return and clear text lines the module sent with its last replies

@@ -12,6 +12,7 @@
 #define SEASTACK_EXTERNAL_IPC_EXTERNAL_FORCE_MODEL_H
 
 #include <seastack/external/external_force_model.h>
+#include <seastack/external/protocol.h>
 
 #include <cstdint>
 #include <memory>
@@ -64,7 +65,9 @@ class IpcExternalForceModel : public IExternalForceModel {
     void Commit() override;
     /// Forward `rollback` (optional co-simulation hook).
     void Rollback() override;
-    /// Forward `shutdown`, close sockets, terminate the child process.
+    /// Forward `shutdown`, close sockets, terminate the child process. Throws
+    /// std::runtime_error, after closing, for a missing, malformed or
+    /// non-"ok" reply.
     void Shutdown() override;
     /// Lines from the optional `log` array of initialize/evaluate replies.
     std::vector<std::string> TakeLogLines() override;
@@ -85,11 +88,13 @@ class IpcExternalForceModel : public IExternalForceModel {
     void SendRequest(const std::string& json);
     /// Read one length-prefixed JSON reply from the client socket.
     std::string RecvReply();
-    void CloseSession();  ///< Tear down without further protocol exchanges.
-    /// Require `"status":"ok"` in `reply` or throw with `context`.
-    void RequireOk(const std::string& reply, const char* context);
-    /// Append the reply's optional `log` lines to pending_log_.
-    void CollectLogLines(const std::string& reply);
+    /// Tear down without further protocol exchanges. `graceful` (after an
+    /// acknowledged shutdown) gives a POSIX module a bounded time to exit.
+    void CloseSession(bool graceful = false);
+    /// Receive one reply, validate it with protocol::ParseReply, keep its
+    /// `log` lines and require `"status":"ok"`; otherwise end the session and
+    /// throw with `context`.
+    protocol::Reply ReceiveReply(const char* context);
 };
 
 }  // namespace external

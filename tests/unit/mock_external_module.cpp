@@ -5,7 +5,15 @@
  * Speaks the v1 protocol on TCP. Implements a linear damper:
  *   F = -c * v   with c from config.damping (default 50).
  *
- * Usage: mock_external_module --seastack-port <N>
+ * Usage: mock_external_module --seastack-port <N> [--mode <mode>] [--marker <path>]
+ *
+ * Modes: disconnect, slow, nonfinite (NaN output), trailing (a second
+ * object after the evaluate reply), shutdown-trailing and shutdown-error
+ * (an invalid or error reply to shutdown), init-nan-out (NaN in the
+ * initialize reply's out); POSIX only: term-file (after the
+ * shutdown reply, wait; on SIGTERM write <path> and exit) and ignore-term
+ * (write the process ID to <path>, ignore SIGTERM, and wait after the
+ * shutdown reply).
  *********************************************************************/
 #include <cstdio>
 #include <chrono>
@@ -29,12 +37,29 @@ using socket_t = SOCKET;
 #  include <arpa/inet.h>
 #  include <netinet/in.h>
 #  include <netinet/tcp.h>
+#  include <fcntl.h>
+#  include <signal.h>
 #  include <sys/socket.h>
 #  include <unistd.h>
 using socket_t = int;
 #endif
 
 namespace {
+
+#ifndef _WIN32
+const char* g_term_marker = nullptr;
+
+/// SIGTERM in term-file mode: record that the module saw it, then exit.
+extern "C" void WriteMarkerAndExit(int) {
+    const int fd = open(g_term_marker, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) {
+        const char text[] = "terminated\n";
+        (void)!write(fd, text, sizeof(text) - 1);
+        close(fd);
+    }
+    _exit(0);
+}
+#endif
 
 void CloseSock(socket_t s) {
 #ifdef _WIN32
@@ -153,11 +178,14 @@ std::vector<double> ExtractInArray(const std::string& json) {
 int main(int argc, char** argv) {
     int port = 0;
     std::string mode;
+    std::string marker;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--seastack-port") == 0 && i + 1 < argc) {
             port = std::atoi(argv[++i]);
         } else if (std::strcmp(argv[i], "--mode") == 0 && i + 1 < argc) {
             mode = argv[++i];
+        } else if (std::strcmp(argv[i], "--marker") == 0 && i + 1 < argc) {
+            marker = argv[++i];
         } else if (std::strcmp(argv[i], "--check-arguments") == 0) {
             if (i + 3 >= argc || std::string(argv[++i]) != "" ||
                 std::string(argv[++i]) != "path with spaces\\" || std::string(argv[++i]) != "a\"b")
@@ -173,6 +201,19 @@ int main(int argc, char** argv) {
     WSADATA wsa;
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
         return 3;
+    }
+#else
+    if (mode == "term-file") {
+        static std::string term_marker;
+        term_marker = marker;
+        g_term_marker = term_marker.c_str();
+        signal(SIGTERM, WriteMarkerAndExit);
+    } else if (mode == "ignore-term") {
+        signal(SIGTERM, SIG_IGN);
+        if (FILE* f = std::fopen(marker.c_str(), "w")) {
+            std::fprintf(f, "%ld\n", static_cast<long>(getpid()));
+            std::fclose(f);
+        }
     }
 #endif
 
@@ -216,6 +257,10 @@ int main(int argc, char** argv) {
         const std::string req = RecvFramed(sock);
         if (Contains(req, "\"op\":\"initialize\"")) {
             damping = ExtractDamping(req);
+            if (mode == "init-nan-out") {
+                SendFramed(sock, "{\"status\":\"ok\",\"protocol\":1,\"out\":[NaN]}");
+                continue;
+            }
             SendFramed(sock,
                        "{\"status\":\"ok\",\"protocol\":1,\"name\":\"MockDamper\","
                        "\"version\":\"1.0\",\"n_states\":0}");
@@ -226,6 +271,11 @@ int main(int argc, char** argv) {
                 SendFramed(sock, "{\"status\":\"ok\",\"out\":[NaN]}");
                 continue;
             }
+            if (mode == "trailing") {
+                // A valid reply followed by a second object in the same frame.
+                SendFramed(sock, "{\"status\":\"ok\",\"out\":[1.0]}{\"status\":\"ok\",\"out\":[2.0]}");
+                continue;
+            }
             const auto in = ExtractInArray(req);
             const double vel = (in.size() >= 2) ? in[1] : 0.0;
             const double force = -damping * vel;
@@ -234,8 +284,18 @@ int main(int argc, char** argv) {
                           "{\"status\":\"ok\",\"out\":[%.17g]}", force);
             SendFramed(sock, buf);
         } else if (Contains(req, "\"op\":\"shutdown\"")) {
-            SendFramed(sock, "{\"status\":\"ok\"}");
+            if (mode == "shutdown-trailing") {
+                SendFramed(sock, "{\"status\":\"ok\"} extra");
+            } else if (mode == "shutdown-error") {
+                SendFramed(sock, "{\"status\":\"error\",\"message\":\"write failed\"}");
+            } else {
+                SendFramed(sock, "{\"status\":\"ok\"}");
+            }
             running = false;
+#ifndef _WIN32
+            // Still running when the host terminates the module.
+            if (mode == "term-file" || mode == "ignore-term") sleep(30);
+#endif
         } else if (Contains(req, "\"op\":\"reset\"") ||
                    Contains(req, "\"op\":\"commit\"") ||
                    Contains(req, "\"op\":\"rollback\"")) {

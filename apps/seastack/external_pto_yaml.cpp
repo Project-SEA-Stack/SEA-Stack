@@ -204,6 +204,10 @@ ExternalPtoAttachment::~ExternalPtoAttachment() {
     }
 }
 
+void ExternalPtoAttachment::Shutdown() {
+    if (impl_ && impl_->model) impl_->model->Shutdown();
+}
+
 ExternalPtoAttachment::ExternalPtoAttachment(ExternalPtoAttachment&&) noexcept =
     default;
 ExternalPtoAttachment& ExternalPtoAttachment::operator=(

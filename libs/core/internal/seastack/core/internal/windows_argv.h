@@ -1,10 +1,20 @@
-#ifndef SEASTACK_CORE_WINDOWS_ARGV_H
-#define SEASTACK_CORE_WINDOWS_ARGV_H
+/*********************************************************************
+ * @file  windows_argv.h
+ * @brief Build a Windows command line from an argument vector.
+ *
+ * Internal utility shared by the external-module launcher
+ * (libs/external) and the campaign runner (apps/seastack). It is not
+ * part of the public API: libs/core/internal is a private include
+ * directory of those targets and is neither installed nor exported.
+ *********************************************************************/
+#ifndef SEASTACK_CORE_INTERNAL_WINDOWS_ARGV_H
+#define SEASTACK_CORE_INTERNAL_WINDOWS_ARGV_H
 
 #include <string>
 #include <vector>
 
 namespace seastack {
+namespace internal {
 
 /// Encode argv for the Windows C runtime, without an intervening command shell.
 /// Backslashes are special only before a quote or at the end of a quoted argument.
@@ -29,6 +39,7 @@ inline std::wstring WindowsCommandLine(const std::vector<std::wstring>& argv) {
     return line;
 }
 
+}  // namespace internal
 }  // namespace seastack
 
-#endif  // SEASTACK_CORE_WINDOWS_ARGV_H
+#endif  // SEASTACK_CORE_INTERNAL_WINDOWS_ARGV_H
