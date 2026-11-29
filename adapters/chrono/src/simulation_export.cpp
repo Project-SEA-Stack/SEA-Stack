@@ -495,7 +495,9 @@ void SimulationExporter::WriteSimulationInfo(::chrono::ChSystem* system,
     }
     // meta
     auto g_meta = impl_->g_meta;
-    g_meta.WriteAttribute("schema_version", std::string("1.1"));  // 1.1: /visualization, /results/mooring
+    // 1.1: /visualization, /results/mooring. 1.2 (v1.2.0): SHA-256 input digests, absent (not zero)
+    // wave summary values, dt_source/duration_source, waves@direction; see RUNTIME_OUTPUT.md.
+    g_meta.WriteAttribute("schema_version", std::string("1.2"));
     // Export level and output metadata
     {
         const char* level_str = "standard";
@@ -529,6 +531,8 @@ void SimulationExporter::WriteSimulationInfo(::chrono::ChSystem* system,
     auto g_time = impl_->g_inputs_sim_time;
     g_time.WriteAttribute("dt", timestep);
     g_time.WriteAttribute("duration", duration_seconds);
+    if (!impl_->options.time_step_source.empty()) g_time.WriteAttribute("dt_source", impl_->options.time_step_source);
+    if (!impl_->options.duration_source.empty()) g_time.WriteAttribute("duration_source", impl_->options.duration_source);
     auto g_env = impl_->g_inputs_sim_env;
     const auto gvec = system->GetGravitationalAcceleration();
     {
@@ -566,6 +570,14 @@ void SimulationExporter::WriteSimulationInfo(::chrono::ChSystem* system,
                                    o.scenario_seed_status.empty() ? std::string("unknown") : o.scenario_seed_status);
         }
         // Group already reserved in ctor; datasets will be written later if available
+    }
+    if (type == "regular" || type == "irregular") {
+        write_summary("direction", o.scenario_direction_deg, o.scenario_direction_status);
+        if (std::isfinite(o.scenario_direction_deg)) {
+            g_waves.WriteAttribute("direction.units", std::string("deg"));
+            g_waves.WriteAttribute("direction.convention",
+                                   std::string("propagation direction, counter-clockwise from +x"));
+        }
     }
 }
 

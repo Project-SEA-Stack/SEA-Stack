@@ -122,6 +122,19 @@ class SimulationExporter {
       std::string scenario_seed_source;   // "input" or "default" when scenario_seed >= 0
       /// Status for the seed when not given, e.g. "not_applicable: imported elevation record".
       std::string scenario_seed_status;
+
+      // Added in v1.2.0, last for the same reason.
+      /// How /inputs/simulation/time@dt and @duration were obtained, written as
+      /// dt_source and duration_source, e.g. "simulation file" or the default
+      /// used. Empty: not written.
+      std::string time_step_source;
+      std::string duration_source;
+      /// Propagation direction of the sea at t = 0 [deg, counter-clockwise
+      /// from +x], written as /inputs/simulation/waves@direction for a regular
+      /// or irregular sea. NaN: direction_status is written instead
+      /// (scenario_direction_status, or "unknown").
+      double scenario_direction_deg = std::numeric_limits<double>::quiet_NaN();
+      std::string scenario_direction_status;
     };
 
     /**

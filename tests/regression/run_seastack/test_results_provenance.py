@@ -7,8 +7,9 @@ On 1 s copies of the demo cases:
   1. /meta/config@digest_algorithm is SHA-256, and every *.sha256 attribute
      (and setup_yaml's sha256) equals hashlib.sha256 of the stored dataset and
      of the source file's bytes; the byte counts agree.
-  2. The setup and hydro YAML are embedded; hydro_yaml.role starts with "input"
-     for a run and with "template" for a campaign cell.
+  2. The setup and hydro YAML are embedded, also in a campaign cell;
+     hydro_yaml.role starts with "input" for a run and with "template" for a
+     campaign cell.
   3. The wave summary: H and T for a regular sea (also for type: Regular);
      Hs, Tp, seed and seed_source for one spectrum (seed omitted -> 42,
      "default"); a not_applicable status for Hs/Tp with partitions and for
@@ -174,7 +175,7 @@ def main() -> int:
         run_case(exe, case, ["--campaign", str(campaign)], cwd=case.parent)
         cell = next(p for p in (case.parent / "power_matrix_output").glob("Hs=1.5_Tp=8_*") if p.is_dir())
         h5 = next(cell.glob("*.h5"))
-        check_config(h5, "campaign cell", "template", setup=False)
+        check_config(h5, "campaign cell", "template")
         w = waves(h5)
         check(w.get("Hs") == 1.5 and w.get("Tp") == 8.0, f"campaign cell: Hs = 1.5, Tp = 8 from the cell ({w})")
 

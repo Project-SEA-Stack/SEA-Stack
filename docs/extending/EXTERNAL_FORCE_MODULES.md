@@ -49,8 +49,9 @@ forces within a time level. External bridges follow the same rule:
 - Repeated / backward evaluations return the cached output.
 
 v1 therefore uses **explicit-within-step** coupling. Stiff controllers should
-use a small `time_step`. The protocol also defines optional `commit` /
-`rollback` operations for future FMI / true co-simulation.
+use a small `time_step`. The protocol also defines `commit` / `rollback`
+operations for future FMI / true co-simulation; SEA-Stack does not send them
+during a run (see [Lifecycle](#lifecycle)).
 
 ## Wire protocol (v1)
 
@@ -95,16 +96,57 @@ NaN in `out` means "hold the previous value".
 
 - `initialize` replies can echo `protocol: 1`. A different explicit protocol
   version is an error. Older v1 replies without this field are accepted.
-- `evaluate` reply must include `out` (array of doubles, length = `n_outputs`).
+- `evaluate` reply must include `out` (array of numbers, length = `n_outputs`).
   Forces and torques must be finite. A single output still requires an array.
 - Any reply may end with an optional `log` array of strings, for example
   `{"status":"ok","out":[0.0],"log":["gain = 2"]}`. SEA-Stack prints each line
   prefixed with the script name. This is how module output reaches the console
   on Windows, where the child process has no console. Put `log` last.
 - JSON strings may use the standard escapes (`\n`, `\t`, `\"`, `\uXXXX`).
-- Any `status` other than `"ok"`, malformed JSON, wrong array length, or
-  IPC timeout raises a C++ exception and aborts the run. The child process
-  is terminated on failure.
+- Any `status` other than `"ok"`, a malformed reply (below), wrong array
+  length, non-finite force, or IPC timeout raises a C++ exception, ends the
+  session and aborts the run with a non-zero exit. The child process is
+  terminated on failure. An error status never yields outputs.
+
+#### What SEA-Stack checks in a reply
+
+Every reply goes through one validator before any member is read. A reply is
+**malformed** when:
+
+- the frame is not exactly one JSON object (text or a second object after
+  it, or an unterminated object);
+- a top-level member value is not one complete JSON value followed by `,` or
+  `}` (for example `"status":"ok" x`, `"out":[1] 2`, or a trailing comma);
+- a top-level member name appears twice (any name, not only `status` or
+  `out`);
+- a bare number does not follow the JSON grammar: `0x10`, `+5`, `.5`, `5.`,
+  `01`, `nan` and `inf` are rejected, as is a number outside the range of a
+  double such as `1e999`;
+- a member SEA-Stack acts on has the wrong type: `status` and `message` must
+  be strings, `log` an array of strings, `out` an array of numbers, and
+  `protocol` and `n_states` JSON integers.
+
+`out` may contain `NaN`, `Infinity` or `-Infinity` (as written by Python's
+`json` module). For `kind:"controller"` a non-finite output is the documented
+"hold the previous value"; for every other kind it is an error. These literals
+are not JSON and are accepted nowhere else as a top-level member value.
+
+Strings must be valid JSON strings: only the escapes `\"`, `\\`, `\/`, `\b`,
+`\f`, `\n`, `\r`, `\t` and `\u` with four hex digits, and no raw control
+characters.
+
+`name` and `version` are informational: if either is not a string, SEA-Stack
+uses `external` and `0` instead of rejecting the reply.
+
+The checks do **not** cover:
+
+- matching a reply to its request: a module that sends an extra frame makes
+  every later reply one step stale;
+- authentication of the process that connects to the port;
+- the contents of nested values (members SEA-Stack does not read) beyond
+  balanced brackets and well-formed strings;
+- the MATLAB helper `libs/external/matlab/seastack_external.m`, which has not
+  been run against this release.
 
 ### 1-DOF PTO I/O
 
@@ -142,8 +184,27 @@ spawn child → accept TCP → initialize → evaluate* → shutdown → join
 ```
 
 `Reset` clears module state without tearing down the connection.
-`Commit` / `Rollback` are no-ops for the IPC v1 transport (commit is implied
-by advancing time); FMI backends should implement them.
+
+SEA-Stack does not call `Commit` or `Rollback` during a run: with
+explicit-within-step coupling, advancing time commits the step. If a host
+program calls them, `IpcExternalForceModel` sends `commit` / `rollback` and
+requires a `"status":"ok"` reply like any other request, so a module should
+still answer both. The FMI backend does not implement them yet.
+
+**Shutdown.** A module must finish its own work (closing files, flushing
+logs) **before** it replies to `shutdown`. After the reply SEA-Stack closes
+the connection and ends the process:
+
+- On Linux and macOS, after an `"ok"` reply SEA-Stack sends `SIGTERM` to the
+  module's process group, waits up to one second for it to exit, then sends
+  `SIGKILL` to the group. A module that handles `SIGTERM` may use that second
+  to exit cleanly, but should not rely on more.
+- On error and timeout paths, and when the shutdown reply is missing, malformed
+  or not `"ok"`, the process group is killed at once. A failed shutdown
+  exchange at the end of a run is reported and makes the run exit with an
+  error; the results are already written.
+- On Windows the module's job object is closed, which ends the process tree
+  immediately, in every case.
 
 ## User workflow (Python)
 

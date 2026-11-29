@@ -250,7 +250,7 @@ Conventions used in this project:
   macOS and Linux ZIPs plus any staged reports from `release-assets/`.
 - Prefer creating the GitHub Release in the web UI (or `gh release create`) after
   the tag exists — include a short summary of what changed since the previous
-  tag (the body of `docs/build/RELEASE_NOTES_vX.Y.md`).
+  tag (the body of `docs/build/RELEASE_NOTES_vX.Y.Z.md`; v1.1 and earlier used `vX.Y`).
 - After the tag, merge `main` back into `dev` so the version bump and any
   release-branch fixes reach `dev`.
 

@@ -137,7 +137,7 @@ int main() {
     seastack::chrono::ReplayRecording rec;
     std::string error;
     TEST_ASSERT(seastack::chrono::LoadReplayRecording(path, size_t{64} << 20, &rec, &error), "load: " + error);
-    TEST_ASSERT(rec.schema_version == "1.1", "schema version 1.1");
+    TEST_ASSERT(rec.schema_version == "1.2", "schema version 1.2");
     TEST_ASSERT(!rec.viewer_colors, "headless colours flagged as model colours");
     TEST_ASSERT(rec.frames.size() == live.size() && rec.frame_stride == 1, "one frame per output sample");
     TEST_ASSERT(rec.scene.bodies.size() == 2 && rec.scene.bodies[0].name == "hull", "bodies and names");
