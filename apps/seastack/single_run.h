@@ -98,6 +98,11 @@ struct SingleRunConfig {
     std::shared_ptr<seastack::viz::UI> ui_override;
     /// Tests only: fail the replay-data recording after /visualization is written.
     bool test_fail_visual_recording = false;
+
+    /// Campaign cell identity: position on the hs, tp, heading and seed axes.
+    /// Empty outside campaigns. RunSingleCase returns it unchanged in
+    /// SingleRunResult::cell_index, and the campaign checks it.
+    std::vector<int> cell_index;
 };
 
 /// Per-PTO viscous damper power metrics from a single run (see SimulationExporter::GetPtoSummary).
@@ -127,6 +132,9 @@ struct SingleRunResult {
     std::string primary_artifact_path;
     /// When non-empty, explains missing HDF5 (e.g. metrics-only / temp directory).
     std::string artifact_note;
+
+    /// SingleRunConfig::cell_index of the run that produced this result.
+    std::vector<int> cell_index;
 };
 
 /// Execute a single sea-state simulation and return structured metrics.

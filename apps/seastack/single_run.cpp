@@ -7,12 +7,14 @@
  * structured results (wall time, sim time, divergence, PTO metrics).
  *
  * The simulation logic here was extracted from RunFromYAML (the CLI
- * runner).  Helper functions TryFindYamlDouble, HCParser, and
- * InitializeChronoSystem are file-local copies that both translation
- * units may share during the transition period.
+ * runner).  Helper functions HCParser and InitializeChronoSystem are
+ * file-local copies that both translation units may share during the
+ * transition period. The time step and end time come from
+ * ResolveSimulationTiming (simulation_timing.h) only.
  *********************************************************************/
 
 #include "single_run.h"
+#include "simulation_timing.h"
 
 #include <seastack/config.h>
 #include <seastack/version.h>
@@ -92,34 +94,6 @@ namespace seastack::app {
 // File-local helpers (moved from run_from_yaml.cpp)
 // ---------------------------------------------------------------------------
 
-static bool TryFindYamlDouble(const std::string& yaml_path, const std::string& key, double& out_value) {
-    std::ifstream in(yaml_path);
-    if (!in.is_open()) {
-        return false;
-    }
-    auto ltrim = [](std::string& s) { s.erase(0, s.find_first_not_of(" \t\r\n")); };
-    auto rtrim = [](std::string& s) { size_t p = s.find_last_not_of(" \t\r\n"); if (p == std::string::npos) s.clear(); else s.erase(p + 1); };
-    std::string line;
-    while (std::getline(in, line)) {
-        ltrim(line); rtrim(line);
-        if (line.empty() || line[0] == '#') continue;
-        size_t pos = line.find(':');
-        if (pos == std::string::npos) continue;
-        std::string k = line.substr(0, pos);
-        std::string v = line.substr(pos + 1);
-        ltrim(k); rtrim(k); ltrim(v); rtrim(v);
-        if (k == key) {
-            try {
-                out_value = std::stod(v);
-                return true;
-            } catch (...) {
-                return false;
-            }
-        }
-    }
-    return false;
-}
-
 /// Full file read for SimulationExporter::Options::model_yaml (PTO damping recovery, /inputs provenance).
 static std::string ReadEntireFileUtf8(const std::string& path) {
     std::ifstream in(path, std::ios::in | std::ios::binary);
@@ -139,8 +113,11 @@ static void FillWaveSummary(const seastack::hydro::WaveSettings& ws,
     std::string type = ws.type;
     std::transform(type.begin(), type.end(), type.begin(), ::tolower);
     if (type.empty() || type == "still" || type == "no_wave" || type == "still_ci") {
-        return;  // still water: no height, period or seed
+        return;  // still water: no height, period, seed or direction
     }
+    // Propagation direction [deg]: of the regular wave, of the single spectrum,
+    // and of every component of an imported elevation record.
+    opts.scenario_direction_deg = ws.direction;
     // An eta file defines the sea whatever the wave type (CreateWaveFromSettings).
     if (!ws.eta_file.empty()) {
         opts.scenario_height_period_status =
@@ -160,6 +137,9 @@ static void FillWaveSummary(const seastack::hydro::WaveSettings& ws,
         opts.scenario_height_period_status = "not_applicable: sea defined by " +
                                              std::to_string(ws.partitions.size()) +
                                              " spectral partitions (see hydro_yaml)";
+        opts.scenario_direction_deg = std::numeric_limits<double>::quiet_NaN();
+        opts.scenario_direction_status = "not_applicable: each spectral partition has its own mean "
+                                         "direction (see hydro_yaml)";
     } else {
         if (ws.height > 0.0) opts.scenario_Hs = ws.height;
         if (ws.period > 0.0) opts.scenario_Tp = ws.period;
@@ -279,8 +259,10 @@ static void RetargetTrimaranRigidArmJointsIfPresent(::chrono::ChSystem& system) 
 
 }  // namespace
 
+/// Builds the Chrono system and resolves the run's time step and end time
+/// from the same parsed simulation document (`timing`).
 static std::shared_ptr<::chrono::ChSystem> InitializeChronoSystem(
-        const std::string& model_file, const std::string& sim_file) {
+        const std::string& model_file, const std::string& sim_file, SimulationTiming& timing) {
     seastack::infra::debug::LogDebug("Initializing Chrono system from YAML inputs...");
 
     try {
@@ -296,6 +278,9 @@ static std::shared_ptr<::chrono::ChSystem> InitializeChronoSystem(
 
         seastack::infra::debug::LogDebug(std::string("Loading simulation file: ") + sim_file);
         auto sim_yaml = YAML::LoadFile(sim_file);
+        // Timing first: a malformed end_time or time_step is reported with its
+        // file and line before Chrono reads the document.
+        timing = ResolveSimulationTiming(sim_yaml, sim_file);
         parser.LoadSimData(sim_yaml);
 
         auto sim_node = sim_yaml["simulation"];
@@ -307,6 +292,7 @@ static std::shared_ptr<::chrono::ChSystem> InitializeChronoSystem(
 
         seastack::infra::debug::LogDebug("Creating system");
         auto system = parser.CreateSystem();
+        ApplyDefaultTimeStep(timing, system->GetStep());
 
         seastack::infra::debug::LogDebug(std::string("Loading model file: ") + model_file);
         auto model_yaml = YAML::LoadFile(model_file);
@@ -492,6 +478,7 @@ static std::shared_ptr<::chrono::ChSystem> InitializeChronoSystem(
 
 SingleRunResult RunSingleCase(const SingleRunConfig& config) {
     SingleRunResult result;
+    result.cell_index = config.cell_index;  // every return path carries the cell's identity
     try {
         std::string persisted_hdf5_path;
         std::string artifact_note_text;
@@ -514,7 +501,8 @@ SingleRunResult RunSingleCase(const SingleRunConfig& config) {
         // 1. Initialize Chrono System
         // -----------------------------------------------------------------
         startup_line("[startup] Initializing solver...");
-        auto system = InitializeChronoSystem(config.model_file, config.simulation_file);
+        SimulationTiming timing;
+        auto system = InitializeChronoSystem(config.model_file, config.simulation_file, timing);
         if (!system) {
             seastack::infra::cli::LogError("[solver] Chrono system initialization failed. "
                 "This is fatal — the physics engine could not be created from the model/simulation YAML files.");
@@ -541,12 +529,27 @@ SingleRunResult RunSingleCase(const SingleRunConfig& config) {
         // -----------------------------------------------------------------
         std::unique_ptr<HydroSystem> hydro_forces;
         YAMLHydroData hydro_data;
-        double loop_dt = system->GetStep();
-        {
-            double yaml_dt = 0.0;
-            if (TryFindYamlDouble(config.simulation_file, "time_step", yaml_dt) && yaml_dt > 0.0) {
-                loop_dt = yaml_dt;
-            }
+        const double loop_dt = timing.time_step;
+        if (!timing.time_step_explicit) {
+            seastack::infra::cli::LogWarning("simulation.time_step is not set in " + config.simulation_file +
+                                             "; using the Chrono system's initial step of " +
+                                             seastack::infra::FormatNumber(loop_dt, 6) + " s");
+        }
+        // Duration [s] of the run in its current mode: explicit, the headless
+        // default, or 0 for a GUI run without end_time (it runs until stopped).
+        // Evaluated where it is used, because a GUI run can fall back to headless.
+        auto run_duration = [&]() {
+            return timing.end_time_explicit ? timing.end_time : (nogui ? kDefaultHeadlessEndTime : 0.0);
+        };
+        if (!config.concise_cli) {
+            // The run's timing, from its single resolution above.
+            const std::string step_text = seastack::infra::FormatNumber(loop_dt, 6) + " s" +
+                                          (timing.time_step_explicit ? "" : " (default)");
+            seastack::infra::cli::LogInfo(
+                timing.end_time_explicit || nogui
+                    ? "Time: 0-" + seastack::infra::FormatNumber(run_duration(), 3) + " s, dt = " + step_text +
+                          (timing.end_time_explicit ? "" : " (default end time)")
+                    : "Time: dt = " + step_text + " (no end_time: runs until stopped)");
         }
 
 #ifdef SEASTACK_HAVE_EXTERNAL
@@ -640,9 +643,7 @@ SingleRunResult RunSingleCase(const SingleRunConfig& config) {
                 seastack::infra::debug::LogDebug(std::string("Found ") + std::to_string(bodies.size()) + " Chrono body(ies)");
 
                 seastack::infra::debug::LogDebug("Initializing HydroSystem...");
-                double sim_duration_hint = 0.0;
-                TryFindYamlDouble(config.simulation_file, "end_time", sim_duration_hint);
-                hydro_forces = SetupHydroFromYAML(hydro_data, bodies, loop_dt, sim_duration_hint, 0.0);
+                hydro_forces = SetupHydroFromYAML(hydro_data, bodies, loop_dt, run_duration(), 0.0);
                 seastack::infra::debug::LogDebug("Hydrodynamic forces initialized successfully");
 
                 // Diagnostics CSV output directory (precedence: explicit diagnostics dir,
@@ -1030,6 +1031,14 @@ SingleRunResult RunSingleCase(const SingleRunConfig& config) {
                 if (hydro_data_ready) {
                     FillWaveSummary(hydro_data.waves, exp_opts);
                 }
+                exp_opts.time_step_source = timing.time_step_explicit
+                                                ? "simulation file"
+                                                : "default: initial step of the Chrono system "
+                                                  "(simulation.time_step not set)";
+                exp_opts.duration_source = timing.end_time_explicit ? "simulation file"
+                                           : nogui ? "default: headless end time (simulation.end_time not set)"
+                                                   : "not set: GUI run until stopped (simulation.end_time "
+                                                     "not set); duration is 0";
                 exporter = std::make_unique<seastack::chrono::SimulationExporter>(exp_opts);
 
                 if (exp_opts.export_config.level == seastack::chrono::ExportLevel::kDetailed && hydro_forces) {
@@ -1042,7 +1051,7 @@ SingleRunResult RunSingleCase(const SingleRunConfig& config) {
                     export_detailed_hydro = true;
                 }
 
-                double duration_hint = 0.0; TryFindYamlDouble(config.simulation_file, "end_time", duration_hint);
+                const double duration_hint = run_duration();
                 exporter->WriteSimulationInfo(system.get(), std::string(""), std::filesystem::path(config.model_file).filename().generic_string(), loop_dt, duration_hint);
                 exporter->WriteModel(system.get());
                 {
@@ -1393,8 +1402,8 @@ SingleRunResult RunSingleCase(const SingleRunConfig& config) {
             first_body = system->GetBodies()[0];
         }
 
-        double yaml_end_time = 0.0;
-        TryFindYamlDouble(config.simulation_file, "end_time", yaml_end_time);
+        // GUI: stop at an explicit end_time only (0 = none). Headless: explicit or default.
+        const double yaml_end_time = timing.end_time_explicit ? timing.end_time : 0.0;
 
         // run_seastack steps via DoStepDynamics directly (not
         // ChParserMbsYAML::Advance), so the YAML enforce_realtime flag has no
@@ -1426,7 +1435,12 @@ SingleRunResult RunSingleCase(const SingleRunConfig& config) {
         double active_wall_s = 0.0;
 
         if (nogui) {
-            const double end_time_bound = (yaml_end_time > 0.0) ? yaml_end_time : 40.0;
+            const double end_time_bound = timing.HeadlessEndTime();
+            if (!timing.end_time_explicit) {
+                seastack::infra::cli::LogInfo("simulation.end_time is not set in " + config.simulation_file +
+                                              "; the headless run stops at the default " +
+                                              seastack::infra::FormatNumber(kDefaultHeadlessEndTime, 1) + " s");
+            }
             const double remaining_time = std::max(0.0, end_time_bound - initial_time);
             const size_t total_steps_est = static_cast<size_t>(std::max(1.0, std::ceil(remaining_time / std::max(1e-12, loop_dt))));
             size_t last_progress_step = 0;
@@ -1884,6 +1898,20 @@ SingleRunResult RunSingleCase(const SingleRunConfig& config) {
         if (!step_error.empty()) {
             result.error_message = step_error;
         }
+#ifdef SEASTACK_HAVE_EXTERNAL
+        // External modules end their sessions here, so that a failed shutdown
+        // exchange fails the run (the results above are already written).
+        try {
+            for (auto& attachment : external_pto_attachments) attachment.Shutdown();
+            if (controller) controller->Shutdown();
+        } catch (const std::exception& e) {
+            seastack::infra::cli::LogError(std::string("External module ") + e.what());
+            if (result.exit_code == 0) {
+                result.exit_code = 1;
+                result.error_message = std::string("External module ") + e.what();
+            }
+        }
+#endif
         result.wall_time_s = wall_s;
         result.sim_time_final = system->GetChTime();
         result.diverged = diverged;
@@ -1911,7 +1939,7 @@ SingleRunResult RunSingleCase(const SingleRunConfig& config) {
             const int stride = std::max(1, config.export_config.decimation);
             const auto& times = result.pto_total_time_s;
             const auto& powers = result.pto_total_power_W;
-            const double end_time = yaml_end_time > 0.0 ? yaml_end_time : 40.0;
+            const double end_time = timing.HeadlessEndTime();
             const size_t samples = step_count > 0 ? 1 + (step_count - 1) / stride : 0;
             bool complete = std::isfinite(result.sim_time_final) && result.sim_time_final >= end_time &&
                             samples > 0 && times.size() == samples && powers.size() == samples &&

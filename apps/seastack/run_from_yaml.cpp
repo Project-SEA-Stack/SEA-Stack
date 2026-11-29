@@ -67,37 +67,6 @@ static std::string FindFirstFile(const std::filesystem::path& directory, const s
     return "";
 }
 
-// -----------------------------------------------------------------------------
-// Best-effort YAML probe (used for CLI display during startup).
-// -----------------------------------------------------------------------------
-static bool TryFindYamlDouble(const std::string& yaml_path, const std::string& key, double& out_value) {
-    std::ifstream in(yaml_path);
-    if (!in.is_open()) {
-        return false;
-    }
-    auto ltrim = [](std::string& s) { s.erase(0, s.find_first_not_of(" \t\r\n")); };
-    auto rtrim = [](std::string& s) { size_t p = s.find_last_not_of(" \t\r\n"); if (p == std::string::npos) s.clear(); else s.erase(p + 1); };
-    std::string line;
-    while (std::getline(in, line)) {
-        ltrim(line); rtrim(line);
-        if (line.empty() || line[0] == '#') continue;
-        size_t pos = line.find(':');
-        if (pos == std::string::npos) continue;
-        std::string k = line.substr(0, pos);
-        std::string v = line.substr(pos + 1);
-        ltrim(k); rtrim(k); ltrim(v); rtrim(v);
-        if (k == key) {
-            try {
-                out_value = std::stod(v);
-                return true;
-            } catch (...) {
-                return false;
-            }
-        }
-    }
-    return false;
-}
-
 // Helper: resolve model/sim/hydro paths from setup file + CLI overrides.
 static bool ResolveInputFiles(const std::filesystem::path& input_dir, 
                       const std::string& model_file_arg, 
@@ -245,10 +214,6 @@ static void DisplaySimulationSummary(const std::string& input_directory,
                              bool nogui,
                              const std::string& resolved_output_directory) {
     
-    double timestep = 0.0;
-    TryFindYamlDouble(sim_file, "time_step", timestep);
-    if (timestep <= 0.0) timestep = 0.001;
-    
     std::vector<std::string> summary_content;
 
     // Trailing separators make path::filename() empty (e.g. demos\case\).
@@ -305,17 +270,7 @@ static void DisplaySimulationSummary(const std::string& input_directory,
     
     summary_content.push_back("");
     
-    double simulation_duration = 0.0;
-    const bool has_end =
-        TryFindYamlDouble(sim_file, "end_time", simulation_duration) && simulation_duration > 0.0;
-    std::string time_value;
-    if (has_end) {
-        time_value = std::string("0–") + seastack::infra::FormatNumber(simulation_duration, 1) + " s, dt = " +
-                     seastack::infra::FormatNumber(timestep, 3) + " s";
-    } else {
-        time_value = std::string("dt = ") + seastack::infra::FormatNumber(timestep, 3) + " s (no end_time in config)";
-    }
-    summary_content.push_back(seastack::infra::cli::CreateAlignedLine("⏱️", "Time", time_value));
+    // The run's timing is resolved once, by the run, and logged there.
     summary_content.push_back(seastack::infra::cli::CreateAlignedLine("🖥️", "Mode", nogui ? "Headless" : "GUI"));
     
     if (!resolved_output_directory.empty()) {

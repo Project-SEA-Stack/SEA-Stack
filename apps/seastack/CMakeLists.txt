@@ -30,6 +30,7 @@ endif()
 add_library(seastack_app_lib STATIC
     run_from_yaml.cpp
     single_run.cpp
+    simulation_timing.cpp
     replay_run.cpp
     campaign_runner.cpp
     cell_io.cpp
@@ -46,6 +47,8 @@ endif()
 target_include_directories(seastack_app_lib
     PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"
     PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/gui"
+            # Internal utilities (windows_argv.h); not installed or exported.
+            "${PROJECT_SOURCE_DIR}/libs/core/internal"
 )
 
 # ChronoAdapter already PUBLIC-links Hydro, HydroIO (when built), Infra, PTO, Core, Chrono.
