@@ -301,6 +301,11 @@ These inputs produce errors that name the file, parameter, body or dataset.
   judged as before. A run can now stop where v1.1.0 continued only if a body
   moves more than the limit while staying within it of the origin. The
   message names the limit exceeded and the setting that changes it.
+- The C++ demo programs for the sphere, OSWEC, RM3, 5SA and F3OF stop with
+  exit code 2 when the divergence guard trips. A tripped guard zeroes the
+  hydrodynamic forces, and these demos kept stepping, so the bodies fell
+  freely for the rest of the run. `run_seastack` and the trimaran demos
+  already stopped.
 - The `5sa/irregular_waves` demo now starts its waves with a 60 s ramp and
   runs its full 600 s. As shipped in v1.1.0 it had no ramp: the unmoored
   raft drifted 38 m in surge, its last segment (which starts 162 m from the

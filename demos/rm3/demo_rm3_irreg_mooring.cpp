@@ -17,6 +17,7 @@
 #include <chrono/physics/ChBodyEasy.h>
 #include <chrono/physics/ChSystemNSC.h>
 
+#include <string>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -128,10 +129,19 @@ int main(int argc, char* argv[]) {
     });
 #endif
 
+    bool diverged = false;  // set when the divergence guard stops the run
     while (system.GetChTime() <= simulationDuration) {
         if (!ui.IsRunning(timestep)) break;
         if (ui.simulationStarted) {
             system.DoStepDynamics(timestep);
+            // When the divergence guard trips, the hydrodynamic forces are zeroed from
+            // then on: stop, or the bodies fall freely for the rest of the run.
+            if (hydro_forces.HasDiverged()) {
+                seastack::infra::cli::LogError("Stopped at t=" + std::to_string(system.GetChTime()) +
+                                               " s: the divergence guard tripped (see the message above).");
+                diverged = true;
+                break;
+            }
             time_vector.push_back(system.GetChTime());
             float_heave.push_back(float_body->GetPos().z());
         }
@@ -155,5 +165,5 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    return 0;
+    return diverged ? 2 : 0;
 }
