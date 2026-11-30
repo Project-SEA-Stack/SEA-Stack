@@ -231,7 +231,9 @@ static void test_motor_loss_grid() {
                     const double shaft = t * omega;
                     const double leakage = dp * (q - d * omega);   // volumetric loss
                     const double friction = (d * dp - t) * omega;  // mechanical loss
-                    TEST_ASSERT(leakage >= 0.0 && friction >= 0.0, "Losses are non-negative");
+                    // FMA contraction (e.g. Apple clang on arm64) leaves roundoff residues where a loss is exactly zero.
+                    const double loss_tol = 1e-12 * fluid;
+                    TEST_ASSERT(leakage >= -loss_tol && friction >= -loss_tol, "Losses are non-negative");
                     TEST_ASSERT(std::abs(fluid - shaft - leakage - friction) <= 1e-12 * fluid,
                                 "Power balance closes to roundoff");
                     TEST_ASSERT(std::abs(shaft / fluid - eta_v * eta_m) <= 1e-12,
