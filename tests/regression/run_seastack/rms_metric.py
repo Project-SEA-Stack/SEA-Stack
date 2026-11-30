@@ -5,6 +5,13 @@ and installed beside them.
 """
 import numpy as np
 
+# Default limit on the RMS relative error of a demo against its stored reference.
+# The same build reproduces its references to rounding; the Windows and Linux
+# release builds of v1.2.0 differ from them by at most 8e-7 over the 21 packaged
+# comparisons. 1e-4 leaves two orders of magnitude for other compilers and
+# processors, and still fails a change of 0.01 % in a signal.
+DEFAULT_TOLERANCE = 1e-4
+
 # Inside this range of largest magnitudes, squares neither overflow nor lose
 # the largest terms to underflow, so the direct formula is exact to rounding.
 _DIRECT_RANGE = (1e-150, 1e150)

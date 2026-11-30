@@ -145,7 +145,7 @@ def _signals(adapter, h5_path: Path) -> dict:
 
 # The RMS relative error rule lives in rms_metric.py (installed beside this script).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from rms_metric import rms_relative_error  # noqa: E402
+from rms_metric import DEFAULT_TOLERANCE, rms_relative_error  # noqa: E402
 
 
 def compare_signals(verdict, sim_signals: dict, ref_signals: dict, tol: float) -> list:
@@ -184,7 +184,7 @@ def compare_signals(verdict, sim_signals: dict, ref_signals: dict, tol: float) -
 			continue
 		rms_rel = rms_relative_error(y_ref, y_sim)
 		ok = verdict.compare(f"{name} RMSrel", rms_rel, max_value=tol)
-		print(f"{'PASS' if ok else 'FAIL'} | {name} | N={len(t_sim)} | RMSrel={rms_rel:.6f} | tol={tol:.6f}")
+		print(f"{'PASS' if ok else 'FAIL'} | {name} | N={len(t_sim)} | RMSrel={rms_rel:.3e} | tol={tol:g}")
 		compared.append((name, t_sim, y_ref, y_sim, y_label))
 	return compared
 
@@ -269,7 +269,8 @@ def main() -> int:
 	parser = argparse.ArgumentParser(description="SEA-Stack – test runner")
 	parser.add_argument("--exe", default=default_exe(), help="Path to run_seastack.exe")
 	parser.add_argument("--demos-dir", type=str, default=None, help="Path to demos directory (auto-detected if omitted)")
-	parser.add_argument("--tol", type=float, default=0.02, help="RMS relative error tolerance")
+	parser.add_argument("--tol", type=float, default=DEFAULT_TOLERANCE,
+		help=f"RMS relative error tolerance (default {DEFAULT_TOLERANCE:g})")
 	parser.add_argument("--update-baseline", action="store_true", help="Overwrite reference with current simulation output")
 	parser.add_argument("--quiet", action="store_true", help="Suppress subprocess logs (summary only)")
 	parser.add_argument("--show", action="store_true", help="Display plots interactively (in addition to saving)")

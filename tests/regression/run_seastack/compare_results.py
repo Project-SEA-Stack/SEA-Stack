@@ -105,7 +105,7 @@ def _add_utility_paths() -> None:
 
 # The RMS relative error rule lives in rms_metric.py (installed beside this script).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from rms_metric import rms_relative_error  # noqa: E402
+from rms_metric import DEFAULT_TOLERANCE, rms_relative_error  # noqa: E402
 
 
 def render_plot(
@@ -169,7 +169,8 @@ def main() -> int:
     p.add_argument("--outdir", default=".", help="Output directory for the plot (default .)")
     p.add_argument("--title", default="Reference vs Simulation", help="Plot title")
     p.add_argument("--ylabel", default="Signal", help="Y-axis label")
-    p.add_argument("--tol", type=float, default=0.02, help="RMS relative error tolerance (default 0.02)")
+    p.add_argument("--tol", type=float, default=DEFAULT_TOLERANCE,
+                   help=f"RMS relative error tolerance (default {DEFAULT_TOLERANCE:g})")
     p.add_argument("--show", action="store_true", help="Display plot interactively")
 
     args = p.parse_args()
@@ -213,7 +214,7 @@ def main() -> int:
             raise ValueError(f"{t_ref.size} sample(s); a history needs at least two")
         rms_rel = rms_relative_error(y_ref, y_sim)
         verdict.compare("RMSrel", rms_rel, max_value=args.tol)
-        print(f"{verdict.status} | N={len(t_ref)} | RMSrel={rms_rel:.6f} | tol={args.tol:.6f}")
+        print(f"{verdict.status} | N={len(t_ref)} | RMSrel={rms_rel:.3e} | tol={args.tol:g}")
     except ValueError as error:
         verdict.fail(str(error))
     code = verdict.finish()

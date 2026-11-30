@@ -157,7 +157,7 @@ def family_b(root: Path) -> None:
     def verdict_for(name, sim):
         v = Verdict(name, root / "B" / f"{name}.status.json")
         try:
-            quiet(run_tests.compare_signals, v, sim, ref, 0.02)
+            quiet(run_tests.compare_signals, v, sim, ref, run_tests.DEFAULT_TOLERANCE)
         except ComparisonInputError as error:
             v.fail(str(error))
         quiet(v.finish)
@@ -177,9 +177,14 @@ def family_b(root: Path) -> None:
         "other_quantity": ({"float": (t, y, "Pitch (rad)"), "plate": (t, 0.5 * y, "Heave (m)")}, "FAIL"),
         "no_signal": ({}, "FAIL"),
         "outside_tolerance": ({"float": (t, 1.1 * y, "Heave (m)"), "plate": (t, 0.5 * y, "Heave (m)")}, "FAIL"),
+        # The default limit is 1e-4: a 0.1 % change fails (it passed the 2 % limit of v1.1.0), 0.001 % passes.
+        "one_in_a_thousand": ({"float": (t, 1.001 * y, "Heave (m)"), "plate": (t, 0.5 * y, "Heave (m)")}, "FAIL"),
+        "one_in_a_hundred_thousand": ({"float": (t, 1.00001 * y, "Heave (m)"), "plate": (t, 0.5 * y, "Heave (m)")},
+                                      "PASS"),
     }
     for name, (sim, expected) in cases.items():
         check(verdict_for(name, sim) == expected, f"B {name}: {expected}")
+    check(run_tests.DEFAULT_TOLERANCE == 1e-4, "B default tolerance of the packaged runner is 1e-4")
     # Same reference, other shapes: identical single samples, and values whose
     # squares overflow (true RMS-relative error 5%).
     saved = dict(ref)

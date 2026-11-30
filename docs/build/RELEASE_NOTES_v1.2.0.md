@@ -420,7 +420,10 @@ These inputs produce errors that name the file, parameter, body or dataset.
   reference (`expected/baseline.h5`, or the only `*.h5` in `expected/`), and
   fails a case without a setup, a reference, the same signals as the
   reference, or at least two samples per signal. `--update-baseline` writes
-  the reference and reports the case as not compared.
+  the reference and reports the case as not compared. The default limit on
+  the RMS relative error is 1e-4 (v1.1.0: 0.02, which a change of 1% in a
+  signal passed); `--tol` sets another. The Windows and Linux release builds
+  differ from the packaged references by at most 8e-7.
   v1.1.0 compared a run with itself when the reference was missing, skipped
   missing signals or fell back to a different signal, and interpolated the
   run onto the reference times. The RM3 mooring check of fairlead tension read
