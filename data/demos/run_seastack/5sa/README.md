@@ -25,7 +25,7 @@ campaign-style power-matrix runs.
 | Case | Description | Setup YAML |
 |------|-------------|------------|
 | regular_waves | Regular waves (H = 2 m, T = 10 s, 120 s) | `regular_waves/5sa_regular.setup.yaml` |
-| irregular_waves | JONSWAP irregular sea (Hs = 3 m, Tp = 10 s, 600 s) | `irregular_waves/5sa_irregular.setup.yaml` |
+| irregular_waves | JONSWAP irregular sea (Hs = 3 m, Tp = 10 s, 600 s, 60 s wave ramp), unmoored | `irregular_waves/5sa_irregular.setup.yaml` |
 | mooring | Irregular waves with MoorDyn spread mooring (50 m depth, 300 s) | `mooring/5sa_mooring.setup.yaml` |
 | spreading | Irregular sea with directional spreading and mooring | `spreading/5sa_spreading.setup.yaml` |
 | bimodal | Collinear bimodal sea with mooring | `bimodal/5sa_bimodal.setup.yaml` |

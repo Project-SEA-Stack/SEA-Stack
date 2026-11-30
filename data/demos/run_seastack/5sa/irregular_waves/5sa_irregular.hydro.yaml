@@ -16,6 +16,9 @@ hydrodynamics:
     height: 3.0
     period: 10.0
     seed: 42
+    # The raft is unmoored and the linear model has no surge restoring force:
+    # without a ramp the abrupt start leaves it drifting at about 0.07 m/s.
+    ramp_duration: 60.0
     discretization:
       n_omega: 512
   radiation:

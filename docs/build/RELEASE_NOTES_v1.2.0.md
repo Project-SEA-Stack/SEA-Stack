@@ -291,6 +291,13 @@ These inputs produce errors that name the file, parameter, body or dataset.
 
 ## Other fixes
 
+- The `5sa/irregular_waves` demo now starts its waves with a 60 s ramp and
+  runs its full 600 s. As shipped in v1.1.0 it had no ramp: the unmoored
+  raft drifted 38 m in surge, its last segment (which starts 162 m from the
+  origin) reached the 200 m divergence guard, and the run stopped at 568 s
+  with exit code 2. With the ramp the net surge drift over 600 s is 0.05 m.
+  The demo's results differ from v1.1.0 throughout, because the sea builds
+  up over the first 60 s. See the known issue on unmoored bodies below.
 - Campaigns: failed cells retain their status and have no reported power.
   A missing or unreadable hydro template stops the campaign. A campaign file
   in the base case directory (`case: .`) now finds the model's geometry.
@@ -564,16 +571,15 @@ to it.
   threshold. v1.1.0 omitted the same terms without reporting them. On the IEA
   sphere demos, only the yaw-yaw kernel is below the 0.99 threshold
   (fitted-model R² = 0.912).
-- **`5sa/irregular_waves` demo stops at 568 s.** The unmoored five-segment
-  raft starts without a wave ramp, and it keeps the surge velocity it gains in
-  the first 20 s (about 0.07 m/s): the linear model has no surge restoring, no
-  mean drift force and almost no damping at zero frequency. The divergence
-  guard measures each body's distance from the origin; the tail segment starts
-  162 m from it and reaches the 200 m limit at 568 s of 600 s. The run exits
-  with an error and its results up to that time are written. The drift is a
-  start-up artefact, not a physical drift: with a 60 s wave ramp
-  (`waves.ramp_duration: 60`) the raft moves 0.3 m in the first 200 s instead
-  of 13 m. v1.1.0 behaves identically.
+- **Unmoored bodies drift after an abrupt start.** A body with no mooring or
+  other surge restraint keeps the surge velocity it gains when waves start
+  without a ramp: the linear model has no surge restoring, no mean drift
+  force and almost no damping at zero frequency. The divergence guard
+  measures each body's distance from the global origin, not from its
+  starting position, so a long model that drifts can reach
+  `max_position` and stop with exit code 2. Use a wave ramp
+  (`waves.ramp_duration`) for unmoored cases. The drift is a start-up
+  artefact, not a physical drift.
 - **Campaign YAML keys.** Keys of the campaign file other than the documented
   ones are ignored without a message: a misspelt `headings:` axis runs the
   template's direction.
