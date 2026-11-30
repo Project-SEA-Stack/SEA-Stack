@@ -1,6 +1,6 @@
 # SEA-Stack v1.2.0 release notes: Scientific Correctness and Reliability
 
-**Release date:** to be confirmed. Changes since v1.1.0 (17 November 2026).
+**Release date:** 30 November 2026. Changes since v1.1.0 (17 November 2026).
 The v1.1.0 notes are unchanged:
 [RELEASE_NOTES_v1.1.md](RELEASE_NOTES_v1.1.md). The 1.1.1 release candidates
 were not released; their changes are included here.
