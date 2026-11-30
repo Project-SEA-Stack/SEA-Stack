@@ -27,12 +27,49 @@
 </p>
 
 <p align="center"><sub>
-  The RM3 two-body point absorber on a MoorDyn mooring. Lines are coloured by tension and the sea by elevation;
-  arrows show the excitation, radiation and mooring loads on each body. The sea state was changed while the model ran
-  (Hs 2.5 m to 5 m), and the timeline is scrubbed back through the recorded run.
+  The RM3 two-body point absorber on a MoorDyn mooring, in the SEA-Stack viewer. Mooring lines are coloured by
+  tension and the sea by elevation; arrows show the excitation, radiation and mooring loads on each body.
 </sub></p>
 
----
+## Quick start
+
+**Run this model on your own machine in three steps.**
+
+1. **Download** the latest package for Windows, macOS or Linux from [Releases](https://github.com/Project-SEA-Stack/sea-stack/releases) and unzip it.
+   There is nothing to compile.
+
+2. **Open a terminal** in the unzipped folder and start the moored RM3 demo.
+
+   Windows:
+
+   ```
+   bin\run_seastack.exe demos\rm3\mooring
+   ```
+
+   macOS and Linux:
+
+   ```
+   ./bin/run_seastack demos/rm3/mooring
+   ```
+
+3. **Press Play** in the bottom-left corner, or the space bar. Drag to rotate the view and scroll to zoom. In the
+   Inspector on the right, tick **Force arrows** and **Plots**, and drag the timeline to scrub back through the run.
+
+Then change something. Each demo is a folder of YAML files, so you can edit the device, the sea state or the PTO
+and run again. The [demo suite](data/demos/run_seastack/README.md) lists every packaged case, and
+[the viewer guide](docs/usage/GUI.md) covers the controls. Two more commands to try (Windows form shown):
+
+Run a case without a window:
+
+```
+bin\run_seastack.exe demos\5sa\spreading --nogui
+```
+
+Replay a finished run in the viewer:
+
+```
+bin\run_seastack.exe --replay demos\rm3\mooring\outputs\results.irregular.h5
+```
 
 ## Why SEA-Stack
 
@@ -49,34 +86,6 @@
   suite. An input that cannot be used as written stops the run with a message naming the file and the setting.
 - **Built to be taken apart.** The hydrodynamics, PTO and control libraries do not depend on the multibody solver.
   Use them on their own, or link them to another backend.
-
-## Quick start
-
-Download a package for Windows, macOS or Linux from
-[Releases](https://github.com/Project-SEA-Stack/sea-stack/releases), extract it, and run a demo from the package
-folder. The commands below are for Windows; on macOS and Linux use `./bin/run_seastack` and forward slashes.
-
-Run a moored point absorber with the viewer:
-
-```
-bin\run_seastack.exe demos\rm3\mooring
-```
-
-Run a case without a window:
-
-```
-bin\run_seastack.exe demos\5sa\spreading --nogui
-```
-
-Replay a finished run in the viewer:
-
-```
-bin\run_seastack.exe --replay demos\rm3\mooring\outputs\results.irregular.h5
-```
-
-Every packaged demo is a folder of YAML files, so you can change the device, the sea state or the PTO and run
-again without compiling anything. The [demo suite](data/demos/run_seastack/README.md) lists them all, and
-[the viewer guide](docs/usage/GUI.md) covers the controls.
 
 ## What you can model
 
