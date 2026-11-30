@@ -53,13 +53,24 @@
 ## Quick start
 
 Download a package for Windows, macOS or Linux from
-[Releases](https://github.com/Project-SEA-Stack/sea-stack/releases), extract it, and run a demo:
+[Releases](https://github.com/Project-SEA-Stack/sea-stack/releases), extract it, and run a demo from the package
+folder. The commands below are for Windows; on macOS and Linux use `./bin/run_seastack` and forward slashes.
+
+Run a moored point absorber with the viewer:
 
 ```
-bin\run_seastack.exe demos\rm3\mooring              # run with the viewer
-bin\run_seastack.exe demos\5sa\spreading --nogui    # run headless
+bin\run_seastack.exe demos\rm3\mooring
+```
 
-# replay a finished run in the viewer
+Run a case without a window:
+
+```
+bin\run_seastack.exe demos\5sa\spreading --nogui
+```
+
+Replay a finished run in the viewer:
+
+```
 bin\run_seastack.exe --replay demos\rm3\mooring\outputs\results.irregular.h5
 ```
 
@@ -70,7 +81,7 @@ again without compiling anything. The [demo suite](data/demos/run_seastack/READM
 ## What you can model
 
 ### Devices and dynamics
-- Multibody systems with joints, springs, dampers and flexible (FEA) members, using
+- Multibody systems with joints, springs and dampers, and flexible (FEA) members through the C++ API, using
   [Project Chrono](https://projectchrono.org/) for multibody dynamics and time integration
 - Infinite-frequency added mass from BEM included directly in the solver's mass matrix through Chrono's
   `ChLoadHydrodynamics`

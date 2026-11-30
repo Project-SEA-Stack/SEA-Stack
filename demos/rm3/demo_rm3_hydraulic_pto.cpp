@@ -190,8 +190,8 @@ int main(int argc, char* argv[]) {
                 // Written to standard error: these demos do not start the SEA-Stack
                 // logger, so the guard's own message is not printed.
                 std::cerr << "Stopped at t=" << system.GetChTime()
-                          << " s: the divergence guard tripped (a body exceeded a position, velocity or"
-                          << " rotation limit, or a body state or force was not finite)." << std::endl;
+                          << " s: the divergence guard tripped (a position, velocity, rotation or force"
+                          << " limit was exceeded, or a body state or force was not finite)." << std::endl;
                 diverged = true;
                 break;
             }
@@ -214,7 +214,8 @@ int main(int argc, char* argv[]) {
 
     // ── Console summary ────────────────────────────────────────────
 
-    std::cout << "\n=== SIMULATION COMPLETE ===\n";
+    std::cout << (diverged ? "\n=== SIMULATION STOPPED BY THE DIVERGENCE GUARD ===\n"
+                           : "\n=== SIMULATION COMPLETE ===\n");
     std::cout << "Wall time: " << wall_ms << " ms ("
               << records.size() << " steps)\n";
 
