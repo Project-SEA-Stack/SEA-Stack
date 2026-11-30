@@ -609,7 +609,8 @@ implementation and review—not only for hand-written development.
   `= none`).
 - Runtime divergence checks on body state and force magnitudes (blow-up
   detector in `ChronoForceAttacher`, not a joint stop). Defaults:
-  position 200 m, velocity 20 m/s, angular velocity 5 rad/s, roll/pitch
+  displacement from the starting position 200 m, velocity 20 m/s,
+  angular velocity 5 rad/s, roll/pitch
   90°, force 1e10 N (or N·m). Optional hydro YAML block `divergence:`
   can disable magnitude checks (`enabled: false`), raise individual
   thresholds, or set a threshold to `0` for unlimited. Non-finite

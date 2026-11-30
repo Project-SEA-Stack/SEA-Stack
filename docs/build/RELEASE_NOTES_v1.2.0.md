@@ -291,11 +291,22 @@ These inputs produce errors that name the file, parameter, body or dataset.
 
 ## Other fixes
 
+- The divergence guard's position limit (`hydrodynamics.divergence.max_position`,
+  default 200 m) is now the displacement of each body from its position at
+  the start of the run. v1.1.0 measured the distance from the global origin,
+  so a body placed more than 200 m from the origin (a long raft, a spaced
+  array, a model in site coordinates) stopped the run at the first step with
+  "Simulation divergence detected", and a slow drift could stop a run for a
+  body that started near the limit. A body that starts at the origin is
+  judged as before. A run can now stop where v1.1.0 continued only if a body
+  moves more than the limit while staying within it of the origin. The
+  message names the limit exceeded and the setting that changes it.
 - The `5sa/irregular_waves` demo now starts its waves with a 60 s ramp and
   runs its full 600 s. As shipped in v1.1.0 it had no ramp: the unmoored
   raft drifted 38 m in surge, its last segment (which starts 162 m from the
-  origin) reached the 200 m divergence guard, and the run stopped at 568 s
-  with exit code 2. With the ramp the net surge drift over 600 s is 0.05 m.
+  origin) reached 200 m from the origin, and the divergence guard stopped
+  the run at 568 s with exit code 2. With the ramp the net surge drift over
+  600 s is 0.05 m.
   The demo's results differ from v1.1.0 throughout, because the sea builds
   up over the first 60 s. See the known issue on unmoored bodies below.
 - Campaigns: failed cells retain their status and have no reported power.
@@ -496,6 +507,9 @@ rebuilt: the libraries are static and their layout changes between releases.
 - `ComponentSampler::Build` throws `std::invalid_argument` for inadequate
   directional resolution, and `ReadHydroYAML` and the hydro set-up call
   `ValidateHydroConfig`, which throws for the settings listed above.
+- `DivergenceLimits::max_position_m` (Chrono adapter) is a displacement from
+  each body's position at the first force evaluation, not a distance from
+  the origin (see Other fixes).
 - `IpcExternalForceModel::Shutdown` throws `std::runtime_error`, after
   closing the session, for a missing, malformed or non-"ok" reply;
   `ExternalPtoModel::Shutdown` and `ExternalForceComponent::Shutdown` pass it
@@ -574,12 +588,11 @@ to it.
 - **Unmoored bodies drift after an abrupt start.** A body with no mooring or
   other surge restraint keeps the surge velocity it gains when waves start
   without a ramp: the linear model has no surge restoring, no mean drift
-  force and almost no damping at zero frequency. The divergence guard
-  measures each body's distance from the global origin, not from its
-  starting position, so a long model that drifts can reach
-  `max_position` and stop with exit code 2. Use a wave ramp
-  (`waves.ramp_duration`) for unmoored cases. The drift is a start-up
-  artefact, not a physical drift.
+  force and almost no damping at zero frequency. The drift is a start-up
+  artefact, not a physical drift; use a wave ramp (`waves.ramp_duration`)
+  for unmoored cases. A body that drifts more than the divergence guard's
+  `max_position` (200 m by default) from its starting position stops the
+  run with exit code 2.
 - **Campaign YAML keys.** Keys of the campaign file other than the documented
   ones are ignored without a message: a misspelt `headings:` axis runs the
   template's direction.

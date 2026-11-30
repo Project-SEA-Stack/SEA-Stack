@@ -44,7 +44,10 @@ MODEL_LABELS = {
 }
 NLFK = ("nlfk_airy_wheeler", "nlfk_hydrostatic")
 CALM_WATER_WARNING = "nonlinear hydrostatics combined with waves"
-DIVERGENCE = re.compile(r"(?:Simulation divergence|Invalid force) detected at t=([-+0-9.eE]+)")
+# A tripped guard, in the wording of v1.2.0 ("stopped by the divergence guard")
+# or of earlier versions ("divergence detected"), or an invalid force.
+DIVERGENCE = re.compile(r"(?:Simulation stopped by the divergence guard|Simulation divergence detected|"
+                        r"Invalid force detected) at t=([-+0-9.eE]+)")
 
 
 def log_sections(path):

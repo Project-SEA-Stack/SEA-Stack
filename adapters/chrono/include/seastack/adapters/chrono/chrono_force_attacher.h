@@ -52,11 +52,16 @@ using HydroProfileStats = seastack::hydro::HydroForcesProfileStats;
  * divergence — that path is not user-disableable.
  *
  * A threshold of 0 or negative means "no limit" for that magnitude entry.
+ *
+ * The position limit is a displacement: the distance of each body from its
+ * position at the first force evaluation of the run. It does not depend on
+ * where the model is placed or on its extent (up to v1.1.0 it was the distance
+ * from the global origin, which a body placed beyond the limit exceeded at t = 0).
  * Defaults match the historical compile-time constants (90 deg roll/pitch).
  */
 struct DivergenceLimits {
     bool enabled = true;
-    double max_position_m = 200.0;
+    double max_position_m = 200.0;  ///< displacement from the starting position [m]
     double max_velocity_ms = 20.0;
     double max_ang_vel_rads = 5.0;
     double max_roll_pitch_rad = 1.5708;  ///< ~90 deg; YAML exposes degrees
@@ -147,6 +152,9 @@ class ChronoForceAttacher {
     DivergenceLimits limits_;
 
     seastack::hydro::SystemState cached_state_;
+    /// Body positions at the first force evaluation [m]; the position limit is
+    /// measured from these.
+    std::vector<Eigen::Vector3d> start_positions_;
 
     void CheckBodyStateDivergence();
     void CheckForceValidity();

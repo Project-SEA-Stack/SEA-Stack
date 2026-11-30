@@ -12,6 +12,10 @@ control for each, on 1 s copies of the demo cases:
      single-spectrum template runs.
   4. A hydro value that is not one complete number (height: 2,5); the shipped
      value runs.
+  5. The divergence position limit is a displacement from the starting
+     position: RM3 decay runs with max_position below the plate's depth
+     (21 m from the origin), and stops with exit 2 when the limit is below
+     the float's motion.
 
 Needs numpy and h5py (exit code 77, skipped, if missing). Usage:
     python test_input_checks.py --exe <path/to/run_seastack>
@@ -139,6 +143,22 @@ def main() -> int:
         expect_stop(exe, [str(case)], "the value \"2,5\" is not a finite number", "height: 2,5")
         case = prepare(root, "value_shipped", "rm3/regular_waves", 1.0)
         expect_run(exe, [str(case)], "height: 2.0 as shipped")
+
+        print("Divergence position limit (displacement from the starting position)")
+        # The plate starts 21 m below the origin and moves far less than 10 m.
+        case = prepare(root, "position_limit_far", "rm3/decay", 5.0)
+        hydro = next(case.glob("*.hydro.yaml"))
+        hydro.write_text(hydro.read_text(encoding="utf-8") + "\n  divergence:\n    max_position: 10.0\n", encoding="utf-8")
+        expect_run(exe, [str(case)], "max_position 10 m with a body 21 m from the origin")
+        # The float moves more than 1 cm during the decay.
+        case = prepare(root, "position_limit_tight", "rm3/decay", 5.0)
+        hydro = next(case.glob("*.hydro.yaml"))
+        hydro.write_text(hydro.read_text(encoding="utf-8") + "\n  divergence:\n    max_position: 0.01\n", encoding="utf-8")
+        code, out = run(exe, [str(case)])
+        check(code == 2 and "exceeded max_position" in out and "hydrodynamics.divergence" in out,
+              f"max_position 0.01 m: exit 2 naming the limit and where to set it (exit {code})")
+        if code != 2:
+            print(out[-2000:])
 
     if failures:
         print(f"\nFAILED: {len(failures)} check(s)")

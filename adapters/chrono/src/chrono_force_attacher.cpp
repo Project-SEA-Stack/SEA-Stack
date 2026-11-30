@@ -129,51 +129,67 @@ ChronoForceAttacher::ChronoForceAttacher(
 ChronoForceAttacher::~ChronoForceAttacher() = default;
 
 void ChronoForceAttacher::CheckBodyStateDivergence() {
+    // The position limit is a displacement from where each body was at the
+    // first force evaluation, so it does not depend on the model's placement.
+    if (start_positions_.size() != cached_state_.bodies.size()) {
+        start_positions_.clear();
+        start_positions_.reserve(cached_state_.bodies.size());
+        for (const auto& bs : cached_state_.bodies) {
+            start_positions_.push_back(bs.position);
+        }
+    }
+
     for (int bi = 0; bi < static_cast<int>(cached_state_.bodies.size()); ++bi) {
         const auto& bs = cached_state_.bodies[bi];
         const double pos_mag = bs.position.norm();
+        const double displacement = (bs.position - start_positions_[bi]).norm();
         const double vel_mag = bs.linear_velocity.norm();
         const double angvel_mag = bs.angular_velocity.norm();
         const double roll  = std::abs(bs.orientation_rpy[0]);
         const double pitch = std::abs(bs.orientation_rpy[1]);
 
         // Non-finite values always trip; magnitude caps only when enabled.
-        const bool non_finite = !std::isfinite(pos_mag) || !std::isfinite(vel_mag)
-                || !std::isfinite(angvel_mag) || !std::isfinite(roll) || !std::isfinite(pitch);
-        bool magnitude_bad = false;
+        const bool non_finite = !std::isfinite(pos_mag) || !std::isfinite(displacement)
+                || !std::isfinite(vel_mag) || !std::isfinite(angvel_mag)
+                || !std::isfinite(roll) || !std::isfinite(pitch);
+        std::string exceeded;  // the limits exceeded, for the message
         if (limits_.enabled) {
-            if (limits_.max_position_m > 0.0 && pos_mag > limits_.max_position_m) {
-                magnitude_bad = true;
+            if (limits_.max_position_m > 0.0 && displacement > limits_.max_position_m) {
+                exceeded += ", max_position (displacement from the starting position)";
             }
             if (limits_.max_velocity_ms > 0.0 && vel_mag > limits_.max_velocity_ms) {
-                magnitude_bad = true;
+                exceeded += ", max_velocity";
             }
             if (limits_.max_ang_vel_rads > 0.0 && angvel_mag > limits_.max_ang_vel_rads) {
-                magnitude_bad = true;
+                exceeded += ", max_angular_velocity";
             }
             if (limits_.max_roll_pitch_rad > 0.0
                     && (roll > limits_.max_roll_pitch_rad
                         || pitch > limits_.max_roll_pitch_rad)) {
-                magnitude_bad = true;
+                exceeded += ", max_roll_pitch";
             }
         }
+        const bool magnitude_bad = !exceeded.empty();
 
         if ((non_finite || magnitude_bad) && !diverged_) {
             diverged_ = true;
             if (!divergence_logged_) {
                 divergence_logged_ = true;
-                LOG_ERROR("Simulation divergence detected at t="
-                    << prev_time_ << " s on body" << (bi + 1)
-                    << ": pos=" << pos_mag << " m, vel=" << vel_mag
+                LOG_ERROR("Simulation stopped by the divergence guard at t="
+                    << prev_time_ << " s on body" << (bi + 1) << ": "
+                    << (non_finite ? "non-finite body state" : "exceeded " + exceeded.substr(2))
+                    << ". displacement=" << displacement << " m from the starting position"
+                    << " (distance from the origin " << pos_mag << " m), vel=" << vel_mag
                     << " m/s, ang_vel=" << angvel_mag << " rad/s"
                     << ", roll=" << (roll * kRadToDeg) << " deg"
                     << ", pitch=" << (pitch * kRadToDeg) << " deg"
                     << " (limits enabled=" << (limits_.enabled ? "true" : "false")
-                    << ", max_pos=" << limits_.max_position_m << " m"
-                    << ", max_vel=" << limits_.max_velocity_ms << " m/s"
-                    << ", max_ang_vel=" << limits_.max_ang_vel_rads << " rad/s"
+                    << ", max_position=" << limits_.max_position_m << " m"
+                    << ", max_velocity=" << limits_.max_velocity_ms << " m/s"
+                    << ", max_angular_velocity=" << limits_.max_ang_vel_rads << " rad/s"
                     << ", max_roll_pitch="
-                    << (limits_.max_roll_pitch_rad * kRadToDeg) << " deg)");
+                    << (limits_.max_roll_pitch_rad * kRadToDeg) << " deg)."
+                    << " The limits are set under hydrodynamics.divergence in the hydro YAML.");
             }
             return;
         }

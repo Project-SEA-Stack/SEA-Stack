@@ -152,7 +152,7 @@ struct DivergenceSettings {
     bool has_enabled = false;
     double max_roll_pitch_deg = 90.0;
     bool has_max_roll_pitch = false;
-    double max_position = 200.0;          ///< [m]
+    double max_position = 200.0;          ///< [m] displacement from the body's starting position
     bool has_max_position = false;
     double max_velocity = 20.0;           ///< [m/s]
     bool has_max_velocity = false;

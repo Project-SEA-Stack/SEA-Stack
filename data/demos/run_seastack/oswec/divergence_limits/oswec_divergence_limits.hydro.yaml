@@ -35,7 +35,7 @@ hydrodynamics:
   divergence:
     enabled: true
     max_roll_pitch: 180.0   # deg (default is 90); 0 = unlimited for this entry
-    # max_position: 200.0
+    # max_position: 200.0        # m, displacement of a body from its starting position
     # max_velocity: 20.0
     # max_angular_velocity: 5.0
     # max_force: 1.0e10

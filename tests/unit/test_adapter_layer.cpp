@@ -6,7 +6,8 @@
  *   1. ChronoForceAttacher: force caching (evaluator called once per timestep)
  *   2. ChronoForceAttacher: out-of-range index throws
  *   3. ChronoForceAttacher: divergence from invalid force (NaN)
- *   4. ChronoForceAttacher: divergence from excessive body position
+ *   4. ChronoForceAttacher: divergence from excessive displacement from the
+ *      starting position (not from the distance to the origin)
  *   4b. ChronoForceAttacher: divergence from roll/pitch beyond limit
  *   4c. ChronoForceAttacher: magnitude limits disableable; NaN still trips
  *   5. ChronoForceAttacher: multi-body routing (correct body_num per DOF)
@@ -256,15 +257,32 @@ static void TestDivergenceBodyState() {
     ::chrono::ChSystemNSC system;
     auto bodies = MakeBodies(system, 1);
 
-    CountingEvaluator eval(1);
-    ChronoForceAttacher attacher(bodies, std::ref(eval));
+    // The limit is a displacement from the position at the first force
+    // evaluation. A body that starts 500 m from the origin and stays there has
+    // not diverged (up to v1.1.0 it tripped the 200 m limit at t = 0).
+    {
+        CountingEvaluator eval(1);
+        bodies[0]->SetPos(::chrono::ChVector3d(500, 0, 0));
+        ChronoForceAttacher attacher(bodies, std::ref(eval));
+        (void)attacher.CoordinateFuncForBody(1, 0);
+        Check(!attacher.HasDiverged(), "body state divergence: starting 500 m from the origin is not divergence");
 
-    // Move body far beyond position limit (200 m)
-    bodies[0]->SetPos(::chrono::ChVector3d(0, 0, 500));
+        // The forces are evaluated once per time, inside the step, so the body is
+        // moved before each step. 150 m from the start: within the 200 m limit.
+        const int calls_at_start = eval.call_count;
+        bodies[0]->SetPos(::chrono::ChVector3d(650, 0, 0));
+        system.DoStepDynamics(0.001);
+        (void)attacher.CoordinateFuncForBody(1, 0);
+        Check(eval.call_count > calls_at_start, "body state divergence: forces evaluated again after the move");
+        Check(!attacher.HasDiverged(), "body state divergence: 150 m from the start is within the 200 m limit");
 
-    double f = attacher.CoordinateFuncForBody(1, 0);
-    Check(attacher.HasDiverged(), "body state divergence: diverged with pos 500m > 200m limit");
-    Check(f == 0.0, "body state divergence: force zeroed");
+        // 250 m from the start: beyond it (and closer to the origin than at the start).
+        bodies[0]->SetPos(::chrono::ChVector3d(250, 0, 0));
+        system.DoStepDynamics(0.001);
+        double f = attacher.CoordinateFuncForBody(1, 0);
+        Check(attacher.HasDiverged(), "body state divergence: 250 m from the start exceeds the 200 m limit");
+        Check(f == 0.0, "body state divergence: force zeroed");
+    }
 
     std::cout << "  TestDivergenceBodyState done\n";
 }
@@ -302,11 +320,16 @@ static void TestDivergenceLimitsConfigurable() {
         DivergenceLimits limits;
         limits.enabled = false;
         ChronoForceAttacher attacher(bodies, std::ref(eval), true, limits);
-        bodies[0]->SetPos(::chrono::ChVector3d(0, 0, 500));
+        bodies[0]->SetPos(::chrono::ChVector3d(0, 0, 0));
         bodies[0]->SetRot(::chrono::QUNIT);
         (void)attacher.CoordinateFuncForBody(1, 0);
+        const int calls_at_start = eval.call_count;
+        bodies[0]->SetPos(::chrono::ChVector3d(0, 0, 500));
+        system.DoStepDynamics(0.001);
+        (void)attacher.CoordinateFuncForBody(1, 0);
+        Check(eval.call_count > calls_at_start, "limits disabled: forces evaluated again after the move");
         Check(!attacher.HasDiverged(),
-              "limits disabled: extreme position does not diverge");
+              "limits disabled: extreme displacement does not diverge");
     }
 
     // Raised roll/pitch limit — 100 deg roll must not trip.
