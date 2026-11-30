@@ -13,6 +13,7 @@
 #include <chrono/physics/ChBodyEasy.h>
 #include <chrono/physics/ChSystemSMC.h>
 
+#include <iostream>
 #include <string>
 #include <filesystem>
 #include <fstream>
@@ -136,8 +137,11 @@ int main(int argc, char* argv[]) {
             // When the divergence guard trips, the hydrodynamic forces are zeroed from
             // then on: stop, or the bodies fall freely for the rest of the run.
             if (hydro_forces.HasDiverged()) {
-                seastack::infra::cli::LogError("Stopped at t=" + std::to_string(system.GetChTime()) +
-                                               " s: the divergence guard tripped (see the message above).");
+                // Written to standard error: these demos do not start the SEA-Stack
+                // logger, so the guard's own message is not printed.
+                std::cerr << "Stopped at t=" << system.GetChTime()
+                          << " s: the divergence guard tripped (a body exceeded a position, velocity or"
+                          << " rotation limit, or a body state or force was not finite)." << std::endl;
                 diverged = true;
                 break;
             }
