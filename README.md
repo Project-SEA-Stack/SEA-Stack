@@ -1,80 +1,113 @@
-# SEA-Stack
+<h1 align="center">SEA-Stack</h1>
 
-![License](https://img.shields.io/badge/license-MIT-blue)
-![Version](https://img.shields.io/badge/version-1.2.0-blue)
-![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
+<p align="center">
+  <strong>Open-source time-domain simulation for wave energy converters and other offshore systems.</strong><br/>
+  Hydrodynamics, moorings, power take-off and control in one fast, scriptable tool,<br/>
+  with a viewer that shows the forces as they act.
+</p>
 
-Open-source simulation software for offshore and marine energy systems—built for innovating, fast design exploration and engineering workflows.
+<p align="center">
+  <img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"/>
+  <img src="https://img.shields.io/badge/version-1.2.0-blue" alt="Version 1.2.0"/>
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Windows, macOS and Linux"/>
+</p>
+
+<p align="center">
+  <a href="#quick-start"><strong>Quick start</strong></a> ·
+  <a href="#what-you-can-model">What you can model</a> ·
+  <a href="docs/usage/GUI.md">The viewer</a> ·
+  <a href="docs/build/RELEASE_NOTES_v1.2.0.md">New in v1.2</a> ·
+  <a href="https://github.com/Project-SEA-Stack/sea-stack/releases">Download</a>
+</p>
+
+<p align="center">
+  <a href="docs/img/seastack_viewer_rm3_mooring.png">
+    <img src="docs/img/seastack_viewer_rm3_mooring.png" alt="The RM3 point absorber on a MoorDyn mooring in the SEA-Stack viewer, with tension-coloured mooring lines, force arrows, a coloured sea surface, motion plots and a timeline" width="100%"/>
+  </a>
+</p>
+
+<p align="center"><sub>
+  The RM3 two-body point absorber on a MoorDyn mooring. Lines are coloured by tension and the sea by elevation;
+  arrows show the excitation, radiation and mooring loads on each body. The sea state was changed while the model ran
+  (Hs 2.5 m to 5 m), and the timeline is scrubbed back through the recorded run.
+</sub></p>
 
 ---
 
-SEA-Stack is a modular C++ simulation platform for offshore and marine energy systems. It is designed for fast engineering simulation and design exploration, with an architecture that can support higher-fidelity methods as the platform evolves.
+## Why SEA-Stack
 
-Domain physics are separated from the solver engine, so the hydrodynamics, PTO, and control libraries can be used standalone or linked to alternative backends.
-
-SEA-Stack helps engineers and researchers explore design spaces efficiently, reduce risk before expensive physical model testing and ocean trials, and **build confidence in new ocean technologies.**
-
-## Example simulations
-<table>
-<tr>
-<td align="center" valign="top" width="33%">
-<strong>5SA</strong><br/>
-<img src="docs/img/5sa.gif" width="260" alt="5SA simulation preview"/>
-</td>
-<td align="center" valign="top" width="33%">
-<strong>RM3</strong><br/>
-<img src="docs/img/RM3.gif" width="260" alt="RM3 simulation preview"/>
-</td>
-<td align="center" valign="top" width="33%">
-<strong>Trimaran FEA</strong><br/>
-<img src="docs/img/trimaran_fea.gif" width="260" alt="Trimaran FEA simulation preview"/>
-</td>
-</tr>
-</table>
-
-## Current capabilities
-
-### System simulation and dynamics
-- Coupled simulation of offshore and marine energy systems
-- Multi-body system support with articulated joints and FEA, using
-  [Project Chrono](https://projectchrono.org/) for multibody dynamics and time integration
-- Dense infinite-frequency added mass from BEM included directly in the dynamics solver mass system via Chrono’s `ChLoadHydrodynamics`
-
-### Hydrodynamics and wave loading
-- Linear potential-flow hydrodynamics
-- BEM hydrodynamic coefficients via BEMIO-format HDF5, including added mass, radiation IRFs, excitation, hydrostatic stiffness, and related data
-- Nonlinear hydrostatics with mesh-based submerged volume calculation
-- Nonlinear Froude-Krylov forces (incident-wave pressure on the instantaneous
-  wetted hull) for large waves, new in v1.1
-  ([v1.1 notes](docs/build/RELEASE_NOTES_v1.1.md))
-- Radiation damping via convolution or state-space approximation
-- Excitation via frequency-domain transfer functions or IRF convolution
-
-### Waves and environmental inputs
-- Regular, irregular, bimodal, and directional wave modelling with wave kinematics
-- Precomputed elevation time-series import for IRF excitation workflows
-- Linear and quadratic per-DOF damping
-- Mooring with MoorDyn, including 3D visualization and tension-based colouring
-
-### PTO and energy workflows
-- Linear PTO and rectified hydraulic PTO, including check-valve bridge, accumulators, and motor-generator modelling
-- Power matrix generation via **`run_seastack --campaign`**, including sea-state sweeps (for example Hs×Tp), per-cell time-domain runs, HDF5 summaries of mean absorbed power and energy, optional CSV export, and annual energy calculation from a site scatter table
-
-### Visualisation, configuration, and infrastructure
-- 3D visualization with Vulkan Scene Graph and real-time GUI
-- YAML-driven configuration with HDF5 results export
-- Comprehensive test suites covering unit, regression, verification, comparison, and benchmark testing
-- Modular architecture for research, extension, and engineering use
+- **See what the model is doing.** The viewer draws the solver's own forces on every body, colours mooring lines by
+  tension, plots motions and loads, and records the run so you can scrub back through it or replay a results file
+  later. Change the sea state or the PTO damping while it runs, then export those changes and rerun them headless.
+- **Fast enough to explore a design space.** Ten minutes of irregular sea for the RM3 point absorber simulates in
+  under half a minute on a desktop workstation. A sea-state sweep, a power matrix and an annual-energy estimate are
+  one command: `run_seastack --campaign`.
+- **No C++ needed to use it.** Models, sea states and runs are YAML files; results are HDF5. Power take-offs and
+  controllers can be written in Python and coupled to a running simulation.
+- **Physics you can check.** Linear potential-flow hydrodynamics from BEM data, nonlinear hydrostatics and
+  Froude-Krylov forces, compared against WEC-Sim, ProteusDS, InWave and other codes in an automated verification
+  suite. An input that cannot be used as written stops the run with a message naming the file and the setting.
+- **Built to be taken apart.** The hydrodynamics, PTO and control libraries do not depend on the multibody solver.
+  Use them on their own, or link them to another backend.
 
 ## Quick start
 
-If you want to run the code quickly (within minutes) and try cases without touching C++, download a pre-built package from [Releases](https://github.com/Project-SEA-Stack/sea-stack/releases), extract it, and launch a demo—for example:
+Download a package for Windows, macOS or Linux from
+[Releases](https://github.com/Project-SEA-Stack/sea-stack/releases), extract it, and run a demo:
 
 ```
-bin\run_seastack.exe demos\5sa\spreading
+bin\run_seastack.exe demos\rm3\mooring              # run with the viewer
+bin\run_seastack.exe demos\5sa\spreading --nogui    # run headless
+
+# replay a finished run in the viewer
+bin\run_seastack.exe --replay demos\rm3\mooring\outputs\results.irregular.h5
 ```
 
-The packaged demos are all YAML-driven, so you can experiment with inputs and workflows from configuration files alone, without having to touch C++.
+Every packaged demo is a folder of YAML files, so you can change the device, the sea state or the PTO and run
+again without compiling anything. The [demo suite](data/demos/run_seastack/README.md) lists them all, and
+[the viewer guide](docs/usage/GUI.md) covers the controls.
+
+## What you can model
+
+### Devices and dynamics
+- Multibody systems with joints, springs, dampers and flexible (FEA) members, using
+  [Project Chrono](https://projectchrono.org/) for multibody dynamics and time integration
+- Infinite-frequency added mass from BEM included directly in the solver's mass matrix through Chrono's
+  `ChLoadHydrodynamics`
+- Shipped examples: point absorbers (RM3, IEA sphere), an oscillating surge flap (OSWEC), a five-segment attenuator
+  (5SA), the F3OF platform, a trimaran and a crane vessel
+
+### Hydrodynamics and wave loading
+- Linear potential-flow hydrodynamics from BEMIO-format HDF5: added mass, radiation and excitation impulse
+  responses, hydrostatic stiffness
+- Radiation by convolution or a state-space approximation; excitation by frequency-domain transfer functions or
+  IRF convolution
+- Nonlinear hydrostatics from the instantaneous submerged volume of the hull mesh
+- Nonlinear Froude-Krylov forces on the instantaneous wetted hull, for large waves
+- Linear and quadratic damping per degree of freedom
+
+### Waves and moorings
+- Regular, irregular, bimodal and directionally spread seas, with wave kinematics
+- Measured or precomputed surface-elevation records as input
+- Moorings with [MoorDyn](https://github.com/FloatingArrayDesign/MoorDyn), drawn in 3D and coloured by tension
+
+### Power take-off, control and energy
+- Linear PTO and a rectified hydraulic PTO with check-valve bridge, accumulators and motor-generator
+- [External PTO and controller modules](docs/extending/EXTERNAL_FORCE_MODULES.md) in Python, coupled to the running
+  simulation over a local socket
+- Power matrices with `run_seastack --campaign`: sweeps over Hs, Tp, heading and seed, a time-domain run per cell,
+  HDF5 and CSV summaries, and annual energy from a site scatter table
+
+### Results and testing
+- HDF5 results with the inputs, settings and their SHA-256 digests recorded in the file
+- Unit, regression, verification, comparison and benchmark suites, with PDF reports of the comparisons
+
+## New in v1.2: scientific correctness and reliability
+
+v1.2 adds no new physics. It corrects defects that could give wrong results or report a failed run as a success,
+stops a run before the first step when an input cannot be used as written, and makes the tests fail when a
+comparison cannot be made. If you have results from v1.1 or earlier, the
+[release notes](docs/build/RELEASE_NOTES_v1.2.0.md) list the conditions under which they should be reassessed.
 
 ## Building from source
 
@@ -111,7 +144,7 @@ Detailed walkthroughs (toolchains, optional modules, packaging, troubleshooting,
 
 ## Project status
 
-SEA-Stack is under active development. The current release (v1.2.0) provides a robust modular core, validated offshore simulation workflows, and a suite of representative demos and test cases. Packages are available for Windows, macOS, and Linux. Multi-fidelity capabilities and integration with higher-fidelity methods are planned as the platform evolves.
+SEA-Stack is under active development. The current release is v1.2.0, with packages for Windows, macOS and Linux. It provides the modular core, the workflows and demos described above, and the test suites that check them. Multi-fidelity capabilities and coupling to higher-fidelity methods are planned as the platform evolves.
 
 ## License
 
