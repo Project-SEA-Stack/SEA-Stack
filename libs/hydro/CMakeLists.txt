@@ -15,6 +15,7 @@ add_library(seastack_hydro STATIC
     src/waves/wave_utilities.cpp
     src/radiation/radiation_rirf_processing.cpp
     src/radiation/radiation_rirf_convolution.cpp
+    src/radiation/velocity_history.cpp
     src/radiation/radiation_ss_model.cpp
     src/radiation/radiation_ss_fitter.cpp
     src/radiation/bem_frequency_match.cpp

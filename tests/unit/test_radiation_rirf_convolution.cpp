@@ -22,8 +22,10 @@
  *   - a kernel shortened by a truncation time;
  *   - motion in one degree of freedom, and no motion;
  *   - a constant velocity, where the force is the trapezoid integral of K;
- *   - the same result from the kernel-tensor and the callback interfaces;
+ *   - a kernel with couplings that are identically zero;
+ *   - a repeated step (time goes back);
  *   - rejected inputs.
+ * VelocityHistory, which holds the record, is tested on its own at the end.
  *
  * Self-contained: no data files, HDF5 or Chrono.
  *********************************************************************/
@@ -31,6 +33,7 @@
 #include <seastack/core/types.h>
 #include <seastack/hydro/hydro_setup_helpers.h>
 #include <seastack/hydro/radiation/radiation_rirf_convolution.h>
+#include <seastack/hydro/radiation/velocity_history.h>
 
 #include <Eigen/Dense>
 #include <unsupported/Eigen/CXX11/Tensor>
@@ -166,14 +169,16 @@ struct Harness {
                                         ? Eigen::VectorXd::LinSpaced(kernel_steps_stored, 0.0,
                                                                      lag_grid[1] * (kernel_steps_stored - 1))
                                         : lag_grid)),
-          convolution(bodies, static_cast<int>(lag_grid.size()), lag_grid, ComputeRirfWidthVector(lag_grid)) {}
+          convolution(bodies, static_cast<int>(lag_grid.size()), lag_grid, ComputeRirfWidthVector(lag_grid)) {
+        convolution.SetKernel(kernel);
+    }
 
     /// Record the velocities at `time` and return the radiation force vector.
     std::vector<double> Step(double time, const std::vector<double>& velocity) {
         record.times.push_back(time);
         record.velocities.push_back(velocity);
         convolution.RecordVelocities(time, PerBody(velocity, num_bodies));
-        return convolution.ComputeForces([](int, int, int) { return 0.0; }, &kernel);
+        return convolution.ComputeForces();
     }
 
     std::vector<double> StepWithSignal(double time) {
@@ -327,22 +332,43 @@ void TestConstantVelocity() {
     Check(RelativeDifference(force, integral) < kTolerance, "constant velocity gives the kernel integral");
 }
 
-void TestCallbackInterface() {
-    // The callback form of ComputeForces() returns the same forces as the kernel-tensor form.
-    Harness tensor(1, UniformLags(41, 0.05));
-    Harness callback(1, UniformLags(41, 0.05));
-    double worst = 0.0;
-    for (int n = 0; n <= 70; ++n) {
-        const double time = n * 0.035;
-        std::vector<double> v(kDofPerBody);
-        for (int dof = 0; dof < kDofPerBody; ++dof) v[dof] = Velocity(dof, time);
-        const std::vector<double> from_tensor = tensor.Step(time, v);
-        callback.convolution.RecordVelocities(time, PerBody(v, 1));
-        const std::vector<double> from_callback = callback.convolution.ComputeForces(
-            [&callback](int row, int col, int step) { return KernelValue(callback.kernel, row, col, step); });
-        worst = std::max(worst, RelativeDifference(from_callback, from_tensor));
+void TestZeroCouplings() {
+    // Only heave-heave, surge-pitch and pitch-surge are non-zero, as for a
+    // body with two planes of symmetry. Kernels that are identically zero
+    // are not stored; the result must be that of the full sum.
+    Harness h(1, UniformLags(41, 0.05));
+    for (int row = 0; row < kDofPerBody; ++row) {
+        for (int col = 0; col < kDofPerBody; ++col) {
+            const bool keep = (row == 2 && col == 2) || (row == 0 && col == 4) || (row == 4 && col == 0);
+            if (keep) continue;
+            for (int s = 0; s < h.tau.size(); ++s) h.kernel[0](row, col, s) = 0.0;
+        }
     }
-    Check(worst < kTolerance, "callback and kernel-tensor interfaces agree");
+    h.convolution.SetKernel(h.kernel);
+    std::vector<double> force;
+    for (int n = 0; n <= 70; ++n) force = h.StepWithSignal(n * 0.05);
+    Check(RelativeDifference(force, DirectSum(h.kernel, h.tau, h.record)) < kTolerance, "kernel with zero couplings");
+    Check(force[1] == 0.0 && force[3] == 0.0 && force[5] == 0.0, "rows without a kernel get exactly zero force");
+    Check(std::abs(force[0]) > 1.0 && std::abs(force[2]) > 1.0, "rows with a kernel are loaded");
+}
+
+void TestRepeatedStep() {
+    // The integrator tries a step to t = 1.0 s, rejects it and steps to 0.975 s
+    // instead. The sample of the rejected attempt must not be used.
+    Harness h(1, UniformLags(41, 0.05));
+    for (int n = 0; n <= 19; ++n) h.StepWithSignal(n * 0.05);  // up to t = 0.95 s
+    h.StepWithSignal(1.0);                                     // rejected attempt
+    h.record.times.pop_back();
+    h.record.velocities.pop_back();
+    const std::vector<double> retried = h.StepWithSignal(0.975);
+    Check(RelativeDifference(retried, DirectSum(h.kernel, h.tau, h.record)) < kTolerance,
+          "repeated step: the rejected sample is discarded");
+    double worst = 0.0;
+    for (int n = 1; n <= 60; ++n) {
+        const std::vector<double> force = h.StepWithSignal(0.975 + n * 0.05);
+        worst = std::max(worst, RelativeDifference(force, DirectSum(h.kernel, h.tau, h.record)));
+    }
+    Check(worst < kTolerance, "steps after a repeated step");
 }
 
 template <typename Callable>
@@ -363,11 +389,75 @@ void TestRejectedInputs() {
     Check(Throws([&] { RadiationRirfConvolution(1, 11, Eigen::VectorXd(), width); }), "empty lag grid rejected");
     Check(Throws([&] { RadiationRirfConvolution(1, 11, tau, Eigen::VectorXd()); }), "empty weights rejected");
 
+    Eigen::VectorXd not_increasing = tau;
+    not_increasing[5] = not_increasing[4];
+    Check(Throws([&] { RadiationRirfConvolution(1, 11, not_increasing, width); }), "repeated lag rejected");
+    Eigen::VectorXd negative = tau.array() - 0.05;
+    Check(Throws([&] { RadiationRirfConvolution(1, 11, negative, width); }), "negative lag rejected");
+    Check(Throws([&] { RadiationRirfConvolution(1, 10, tau, width); }), "lag count different from rirf_steps rejected");
+
     Harness h(1, tau);
     h.Step(0.0, std::vector<double>(kDofPerBody, 0.0));
     h.Step(0.1, std::vector<double>(kDofPerBody, 0.1));
     Check(Throws([&] { h.convolution.RecordVelocities(0.1, PerBody(std::vector<double>(kDofPerBody, 0.2), 1)); }),
           "two records at the same time rejected");
+    Check(Throws([&] { h.convolution.RecordVelocities(0.2, PerBody(std::vector<double>(12, 0.2), 2)); }),
+          "velocities for the wrong number of bodies rejected");
+
+    RadiationRirfConvolution no_kernel(1, 11, tau, width);
+    Check(!no_kernel.HasKernel(), "no kernel before SetKernel()");
+    Check(Throws([&] { no_kernel.ComputeForces(); }), "ComputeForces() before SetKernel() rejected");
+    Check(Throws([&] { no_kernel.SetKernel(MakeKernel(2, tau)); }), "kernel for the wrong number of bodies rejected");
+    Check(Throws([&] { no_kernel.SetKernel(MakeKernel(1, UniformLags(6, 0.1))); }),
+          "kernel with fewer lags than the lag grid rejected");
+    KernelTensors wrong_columns(1, Eigen::Tensor<double, 3>(kDofPerBody, 12, 11));
+    Check(Throws([&] { no_kernel.SetKernel(wrong_columns); }), "kernel with the wrong number of columns rejected");
+}
+
+void TestVelocityHistory() {
+    VelocityHistory history(2);
+    Check(history.Size() == 0 && history.NumColumns() == 2, "new history is empty");
+    Check(history.ColumnIsZero(0) && history.ColumnIsZero(1), "empty columns count as zero");
+
+    // Column 0 holds the sample number, column 1 is zero except at sample 3.
+    for (int n = 0; n < 10; ++n) {
+        const double sample[2] = {static_cast<double>(n), n == 3 ? 7.0 : 0.0};
+        history.Append(0.1 * n, sample);
+    }
+    Check(history.Size() == 10, "ten samples appended");
+    Check(history.Times()[0] == 0.0 && history.NewestTime() == 0.1 * 9, "times in order");
+    Check(history.Column(0)[4] == 4.0 && history.Column(1)[3] == 7.0, "values in order");
+    Check(!history.ColumnIsZero(1), "column with one non-zero sample is not zero");
+
+    // Keeps the last sample before the given time, so that the time stays bracketed.
+    history.DropOlderThan(0.35);
+    Check(history.Size() == 7 && history.Times()[0] == 0.1 * 3, "DropOlderThan keeps the last sample before the time");
+    history.DropOlderThan(0.1 * 5);
+    Check(history.Size() == 6 && history.Times()[0] == 0.1 * 4,
+          "DropOlderThan keeps one sample before a time that has a sample");
+    Check(history.ColumnIsZero(1), "column is zero once its non-zero sample is dropped");
+    Check(history.Column(0)[0] == 4.0, "columns follow the times");
+
+    history.DropFrom(0.1 * 8);
+    Check(history.Size() == 4 && history.NewestTime() == 0.1 * 7, "DropFrom removes the samples from that time on");
+    Check(Throws([&] {
+        const double sample[2] = {0.0, 0.0};
+        history.Append(0.1 * 7, sample);
+    }), "sample not later than the newest rejected");
+
+    // A long run with a sliding window: the storage is reused and the window stays correct.
+    VelocityHistory sliding(1);
+    bool window_correct = true;
+    for (int n = 0; n < 5000; ++n) {
+        const double sample[1] = {static_cast<double>(n)};
+        sliding.Append(n, sample);
+        sliding.DropOlderThan(n - 100.0);
+        const int size = sliding.Size();
+        window_correct = window_correct && size <= 102 && sliding.Column(0)[size - 1] == n &&
+                         sliding.Column(0)[0] == sliding.Times()[0] && sliding.Times()[0] == std::max(0, n - 101);
+    }
+    Check(window_correct, "sliding window over 5000 samples");
+    Check(Throws([] { VelocityHistory invalid(0); }), "zero columns rejected");
 }
 
 }  // namespace
@@ -383,8 +473,10 @@ int main() {
     TestTruncatedKernel();
     TestSingleDegreeOfFreedomAndRest();
     TestConstantVelocity();
-    TestCallbackInterface();
+    TestZeroCouplings();
+    TestRepeatedStep();
     TestRejectedInputs();
+    TestVelocityHistory();
     std::cout << "Results: " << g_pass << " passed, " << g_fail << " failed\n";
     return g_fail == 0 ? 0 : 1;
 }

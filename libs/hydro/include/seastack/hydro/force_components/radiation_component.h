@@ -25,6 +25,12 @@ class HydroData;
  * Computes radiation damping forces via convolution of RIRF kernels
  * with body velocity history. Supports optional kernel processing
  * (smoothing and/or tapering) via RadiationKernelProcessing.
+ *
+ * The kernel is taken from the HydroData in dimensional units, processed if
+ * requested, and handed to RadiationRirfConvolution once, on the first call
+ * to Compute(). Each call then records the body velocities in each body's
+ * heading frame (heading_frame.h), evaluates the convolution and subtracts
+ * the result, rotated back to the world frame, from the body forces.
  */
 class RadiationComponent : public IHydroForceComponent {
 public:
@@ -63,15 +69,15 @@ private:
     std::unique_ptr<RadiationRirfConvolution> convolution_;
     Eigen::VectorXd rirf_time_vector_;
     Eigen::VectorXd rirf_width_vector_;
-    
-    bool rirf_processed_ready_ = false;
-    std::vector<Eigen::Tensor<double, 3>> rirf_processed_;
-    
+
+    bool kernel_ready_ = false;
+
     // Reusable buffer for body velocities to avoid per-timestep allocation
     std::vector<std::vector<double>> body_velocities_buffer_;
-    
-    void EnsureProcessedRIRF();
-    double GetRIRFval(int row, int col, int st);
+
+    /// Build the kernel (processed if requested) and give it to the
+    /// convolution. Done once, on the first Compute().
+    void EnsureKernel();
 };
 
 }  // namespace seastack::hydro
