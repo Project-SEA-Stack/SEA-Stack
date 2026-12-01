@@ -4,9 +4,11 @@
  *********************************************************************/
 
 #include <seastack/hydro/force_components/excitation_component.h>
+#include <seastack/core/types.h>
 #include <seastack/hydro/heading_frame.h>
 
 #include <cmath>
+#include <map>
 #include <stdexcept>
 #include <string>
 
@@ -42,6 +44,69 @@ ExcitationComponent::ExcitationComponent(
     if (static_cast<int>(excitation_re_.size()) != num_bodies_) {
         throw std::invalid_argument(
             "ExcitationComponent: excitation_re size mismatch");
+    }
+    BuildFrequencySums();
+}
+
+void ExcitationComponent::BuildFrequencySums() {
+    has_frequency_sums_ = false;
+    const Eigen::Index n_comp = wave_data_.amplitudes.size();
+    if (n_comp == 0 || wave_data_.omegas.size() != n_comp || wave_data_.phases.size() != n_comp ||
+        static_cast<int>(excitation_im_.size()) != num_bodies_) {
+        return;
+    }
+    for (int b = 0; b < num_bodies_; ++b) {
+        if (excitation_re_[b].rows() != kDofPerBody || excitation_re_[b].cols() != n_comp ||
+            excitation_im_[b].rows() != kDofPerBody || excitation_im_[b].cols() != n_comp) {
+            return;
+        }
+    }
+
+    // Components with exactly the same frequency share one group, numbered in
+    // order of first appearance.
+    std::map<double, Eigen::Index> group_of_omega;
+    std::vector<Eigen::Index> group(static_cast<std::size_t>(n_comp));
+    for (Eigen::Index i = 0; i < n_comp; ++i) {
+        const auto next_group = static_cast<Eigen::Index>(group_of_omega.size());
+        group[static_cast<std::size_t>(i)] = group_of_omega.try_emplace(wave_data_.omegas[i], next_group).first->second;
+    }
+    const auto n_groups = static_cast<Eigen::Index>(group_of_omega.size());
+    distinct_omegas_.resize(n_groups);
+    for (const auto& [omega, m] : group_of_omega) {
+        distinct_omegas_[m] = omega;
+    }
+
+    frequency_cos_.assign(static_cast<std::size_t>(num_bodies_), Eigen::MatrixXd::Zero(kDofPerBody, n_groups));
+    frequency_sin_.assign(static_cast<std::size_t>(num_bodies_), Eigen::MatrixXd::Zero(kDofPerBody, n_groups));
+    for (Eigen::Index i = 0; i < n_comp; ++i) {
+        const Eigen::Index m = group[static_cast<std::size_t>(i)];
+        const double a_cos_phi = wave_data_.amplitudes[i] * std::cos(wave_data_.phases[i]);
+        const double a_sin_phi = wave_data_.amplitudes[i] * std::sin(wave_data_.phases[i]);
+        for (int b = 0; b < num_bodies_; ++b) {
+            frequency_cos_[b].col(m) += excitation_re_[b].col(i) * a_cos_phi - excitation_im_[b].col(i) * a_sin_phi;
+            frequency_sin_[b].col(m) += excitation_re_[b].col(i) * a_sin_phi + excitation_im_[b].col(i) * a_cos_phi;
+        }
+    }
+    has_frequency_sums_ = true;
+}
+
+void ExcitationComponent::ComputeFromFrequencySums(const SystemState& state, double time, BodyForces& inout_forces) {
+    omega_t_ = distinct_omegas_ * time;
+    cos_omega_t_ = omega_t_.cos().matrix();
+    sin_omega_t_ = omega_t_.sin().matrix();
+
+    // The ramp and the wave-height envelope scale the excitation only.
+    double ramp = RampFactor(ramp_shape_, time, ramp_duration_);
+    if (envelope_ && envelope_->HasChanges()) {
+        ramp *= envelope_->Value(time);
+    }
+
+    for (int b = 0; b < num_bodies_; ++b) {
+        const Eigen::Matrix<double, kDofPerBody, 1> f_heading =
+            (frequency_cos_[b] * cos_omega_t_ + frequency_sin_[b] * sin_omega_t_) * ramp;
+        const Eigen::Matrix3d heading_to_world = HeadingToWorld(state.bodies[b]);
+        inout_forces[b].force  += heading_to_world * f_heading.head<3>();
+        inout_forces[b].moment += heading_to_world * f_heading.tail<3>();
     }
 }
 
@@ -98,7 +163,13 @@ void ExcitationComponent::ComputeFromTFData(const SystemState& state, double tim
                                             BodyForces& inout_forces) {
     // Live period or direction change: the wave holds several weighted sets.
     const bool layered = wave_ && !wave_->GetWaveLayers().empty();
+    if (has_frequency_sums_ && !layered) {
+        ComputeFromFrequencySums(state, time, inout_forces);
+        return;
+    }
     if (layered) {
+        // The component set changes from here on; the frequency sums no longer match it.
+        has_frequency_sums_ = false;
         AddNewWaveComponents();
     }
     const Eigen::Index n_comp = wave_data_.amplitudes.size();

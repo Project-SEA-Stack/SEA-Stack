@@ -505,6 +505,11 @@ build_unit_test(test_amplitude_envelope)
 target_link_libraries(test_amplitude_envelope PRIVATE SEAStack::Hydro)
 set_tests_properties(test_amplitude_envelope PROPERTIES LABELS "unit;chrono-free")
 
+# Frequency-domain excitation summed per distinct frequency against a term-by-term sum (Chrono-free)
+build_unit_test(test_excitation_frequency_sums)
+target_link_libraries(test_excitation_frequency_sums PRIVATE SEAStack::Hydro)
+set_tests_properties(test_excitation_frequency_sums PROPERTIES LABELS "unit;chrono-free")
+
 # Live wave period / direction: guardrails, crossfade, FD excitation (Chrono-free)
 build_unit_test(test_sea_state_change)
 target_link_libraries(test_sea_state_change PRIVATE SEAStack::Hydro)
