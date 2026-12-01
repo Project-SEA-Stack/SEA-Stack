@@ -34,8 +34,8 @@ concurrency:
 
 env:
   # Thread counts are fixed so that results and timings are comparable between
-  # runs. The standard runners have 4 virtual CPUs: 2 concurrent tests, each
-  # with 2 OpenMP threads.
+  # runs: 2 concurrent tests, each with 2 OpenMP threads. The standard Linux
+  # runners have 4 virtual CPUs and the macOS runners 3.
   OMP_NUM_THREADS: '2'
   OPENBLAS_NUM_THREADS: '1'
   CTEST_JOBS: '2'
@@ -48,10 +48,20 @@ env:
   CHECKOUT_REF: ${{ github.event_name == 'schedule' && 'dev' || '' }}
 
 jobs:
-  chrono-free-linux:
-    name: Chrono-free build and tests (Linux)
-    runs-on: ubuntu-24.04
+  chrono-free:
+    name: Chrono-free build and tests (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            id: linux
+            os: ubuntu-24.04
+          - name: macOS
+            id: macos
+            os: macos-15
     steps:
       - name: Check out the source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -64,11 +74,24 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install system packages
+      - name: Install system packages (Linux)
+        if: ${{ runner.os == 'Linux' }}
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
             ninja-build libeigen3-dev libhdf5-dev
+
+      # eigen@3 and libomp are keg-only, so CMake needs their prefixes. The
+      # macOS runner has 7 GB of memory: limit the build to 3 jobs.
+      - name: Install system packages (macOS)
+        if: ${{ runner.os == 'macOS' }}
+        run: |
+          brew install ninja eigen@3 hdf5 libomp
+          {
+            echo "CMAKE_PREFIX_PATH=$(brew --prefix eigen@3):$(brew --prefix hdf5):$(brew --prefix libomp)"
+            echo "CI_HDF5_DIR=$(brew --prefix hdf5)/lib/cmake/hdf5"
+            echo "CMAKE_BUILD_PARALLEL_LEVEL=3"
+          } >> "${GITHUB_ENV}"
 
       - name: Install Python packages
         run: python3 -m pip install --requirement tests/regression/run_seastack/requirements.txt
@@ -76,9 +99,15 @@ jobs:
       - name: Record the environment
         run: |
           echo "Runner: ${RUNNER_OS} ${RUNNER_ARCH}, image ${ImageOS:-unknown} ${ImageVersion:-unknown}"
-          echo "CPUs: $(nproc)"
-          grep -m1 'model name' /proc/cpuinfo || true
-          free -g | sed -n '1,2p'
+          echo "CPUs: $(getconf _NPROCESSORS_ONLN)"
+          if [[ "${RUNNER_OS}" == "macOS" ]]; then
+            sw_vers
+            sysctl -n machdep.cpu.brand_string hw.memsize
+            brew list --versions eigen@3 hdf5 libomp ninja
+          else
+            grep -m1 'model name' /proc/cpuinfo || true
+            free -g | sed -n '1,2p'
+          fi
           df -h .
           cmake --version | head -n 1
           echo "ninja $(ninja --version)"
@@ -86,13 +115,14 @@ jobs:
           python3 --version
           python3 -m pip list --format=freeze | grep -i -E '^(numpy|h5py|pyyaml|matplotlib)=='
           echo "OMP_NUM_THREADS=${OMP_NUM_THREADS} CTEST_JOBS=${CTEST_JOBS}"
+          echo "CMAKE_PREFIX_PATH=${CMAKE_PREFIX_PATH:-}"
 
       # build.sh passes PythonRoot to CMake, so the tests use the interpreter
       # that has the packages installed above.
       - name: Write build-config.json
         run: |
-          printf '{"ChronoDir": "", "PythonRoot": "%s", "HDF5Dir": "", "Generator": ""}\n' \
-            "${pythonLocation}" > build-config.json
+          printf '{"ChronoDir": "", "PythonRoot": "%s", "HDF5Dir": "%s", "Generator": ""}\n' \
+            "${pythonLocation}" "${CI_HDF5_DIR:-}" > build-config.json
           cat build-config.json
 
       - name: Build
@@ -127,7 +157,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: chrono-free-linux-results
+          name: chrono-free-${{ matrix.id }}-results
           path: |
             build/test-results/
             build/Testing/Temporary/LastTest.log
@@ -135,10 +165,25 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  chrono-linux:
-    name: Chrono build and tests (Linux)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 180
+  chrono:
+    name: Chrono build and tests (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            id: linux
+            os: ubuntu-24.04
+            pdf: true
+          - name: macOS
+            id: macos
+            os: macos-15
+            pdf: false
+    env:
+      # PDF reports are written on Linux only; the other platforms write Markdown.
+      PDF_OPTION: ${{ !matrix.pdf && '--no-pdf' || '' }}
     steps:
       - name: Check out the source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -152,11 +197,24 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install system packages
+      - name: Install system packages (Linux)
+        if: ${{ runner.os == 'Linux' }}
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
             ninja-build libeigen3-dev libhdf5-dev
+
+      # eigen@3 and libomp are keg-only, so CMake needs their prefixes. The
+      # macOS runner has 7 GB of memory: limit the build to 3 jobs.
+      - name: Install system packages (macOS)
+        if: ${{ runner.os == 'macOS' }}
+        run: |
+          brew install ninja eigen@3 hdf5 libomp
+          {
+            echo "CMAKE_PREFIX_PATH=$(brew --prefix eigen@3):$(brew --prefix hdf5):$(brew --prefix libomp)"
+            echo "CI_HDF5_DIR=$(brew --prefix hdf5)/lib/cmake/hdf5"
+            echo "CMAKE_BUILD_PARALLEL_LEVEL=3"
+          } >> "${GITHUB_ENV}"
 
       # pytest runs tests/unit/python/test_demo_features.py, which is skipped without it.
       - name: Install Python packages
@@ -167,9 +225,15 @@ jobs:
       - name: Record the environment
         run: |
           echo "Runner: ${RUNNER_OS} ${RUNNER_ARCH}, image ${ImageOS:-unknown} ${ImageVersion:-unknown}"
-          echo "CPUs: $(nproc)"
-          grep -m1 'model name' /proc/cpuinfo || true
-          free -g | sed -n '1,2p'
+          echo "CPUs: $(getconf _NPROCESSORS_ONLN)"
+          if [[ "${RUNNER_OS}" == "macOS" ]]; then
+            sw_vers
+            sysctl -n machdep.cpu.brand_string hw.memsize
+            brew list --versions eigen@3 hdf5 libomp ninja
+          else
+            grep -m1 'model name' /proc/cpuinfo || true
+            free -g | sed -n '1,2p'
+          fi
           df -h .
           cmake --version | head -n 1
           echo "ninja $(ninja --version)"
@@ -177,29 +241,48 @@ jobs:
           python3 --version
           python3 -m pip list --format=freeze | grep -i -E '^(numpy|h5py|pyyaml|matplotlib|pytest)=='
           echo "OMP_NUM_THREADS=${OMP_NUM_THREADS} CTEST_JOBS=${CTEST_JOBS} FULL_SUITES=${FULL_SUITES}"
+          echo "CMAKE_PREFIX_PATH=${CMAKE_PREFIX_PATH:-}"
           git log -1 --format='Source: %H %s'
 
       # Chrono is built by scripts/unix/build_chrono.sh and reused until that
-      # script, the runner image or the compiler version changes.
+      # script, the runner image, the compiler or (on macOS) the Homebrew
+      # libraries it links change.
       - name: Locate the Chrono installation
         id: chrono
         run: |
+          toolchain="$(
+            {
+              c++ --version | head -n 1
+              if [[ "${RUNNER_OS}" == "macOS" ]]; then
+                brew list --versions eigen@3 hdf5 libomp
+              fi
+            } | git hash-object --stdin | cut -c1-16
+          )"
           echo "prefix=${HOME}/seastack-deps/chrono-10.0.0" >> "${GITHUB_OUTPUT}"
-          echo "compiler=gcc-$(c++ -dumpfullversion)" >> "${GITHUB_OUTPUT}"
+          echo "toolchain=${toolchain}" >> "${GITHUB_OUTPUT}"
 
       - name: Restore the Chrono installation
         id: chrono-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.chrono.outputs.prefix }}
-          key: chrono-ubuntu-24.04-${{ steps.chrono.outputs.compiler }}-${{ hashFiles('scripts/unix/build_chrono.sh') }}
+          key: chrono-10.0.0-${{ matrix.os }}-${{ steps.chrono.outputs.toolchain }}-${{ hashFiles('scripts/unix/build_chrono.sh') }}
 
       - name: Build Chrono
         if: ${{ steps.chrono-cache.outputs.cache-hit != 'true' }}
         env:
           CHRONO_PREFIX: ${{ steps.chrono.outputs.prefix }}
         run: |
-          ./scripts/unix/build_chrono.sh --prefix "${CHRONO_PREFIX}" --work-dir "${RUNNER_TEMP}/chrono-work"
+          # Bash 3.2 (macOS): empty arrays are expanded with the ${a[@]+...} form.
+          options=()
+          if [[ "${RUNNER_OS}" == "macOS" ]]; then
+            options=(--jobs 3 --
+              "-DEIGEN3_INCLUDE_DIR=$(brew --prefix eigen@3)/include/eigen3"
+              "-DHDF5_DIR=$(brew --prefix hdf5)/lib/cmake/hdf5"
+              "-DOpenMP_ROOT=$(brew --prefix libomp)")
+          fi
+          ./scripts/unix/build_chrono.sh --prefix "${CHRONO_PREFIX}" \
+            --work-dir "${RUNNER_TEMP}/chrono-work" ${options[@]+"${options[@]}"}
           rm -rf "${RUNNER_TEMP}/chrono-work"
           du -sh "${CHRONO_PREFIX}"
 
@@ -212,18 +295,20 @@ jobs:
           path: ${{ steps.chrono.outputs.prefix }}
           key: ${{ steps.chrono-cache.outputs.cache-primary-key }}
 
-      # The Chrono libraries are outside the system library path, so the test
-      # executables need LD_LIBRARY_PATH (docs/build/RELEASE_CHECKLIST.md).
+      # On Linux the Chrono libraries are outside the system library path, so
+      # the test executables need LD_LIBRARY_PATH (docs/build/RELEASE_CHECKLIST.md).
       - name: Write build-config.json
         env:
           CHRONO_PREFIX: ${{ steps.chrono.outputs.prefix }}
         run: |
           config_file="$(find "${CHRONO_PREFIX}" -name ChronoConfig.cmake -print | head -n 1)"
           test -n "${config_file}"
-          printf '{"ChronoDir": "%s", "PythonRoot": "%s", "HDF5Dir": "", "Generator": ""}\n' \
-            "$(dirname "${config_file}")" "${pythonLocation}" > build-config.json
+          printf '{"ChronoDir": "%s", "PythonRoot": "%s", "HDF5Dir": "%s", "Generator": ""}\n' \
+            "$(dirname "${config_file}")" "${pythonLocation}" "${CI_HDF5_DIR:-}" > build-config.json
           cat build-config.json
-          echo "LD_LIBRARY_PATH=${CHRONO_PREFIX}/lib" >> "${GITHUB_ENV}"
+          if [[ "${RUNNER_OS}" == "Linux" ]]; then
+            echo "LD_LIBRARY_PATH=${CHRONO_PREFIX}/lib" >> "${GITHUB_ENV}"
+          fi
 
       - name: Build
         id: build
@@ -248,7 +333,7 @@ jobs:
       # ---- Full suites (see FULL_SUITES above) ----
       # With pandoc on PATH, ctest_suite.sh also writes each report as a PDF.
       - name: Install pandoc and LaTeX
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' && env.FULL_SUITES == 'true' }}
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && env.FULL_SUITES == 'true' && matrix.pdf }}
         run: |
           sudo apt-get install --yes --no-install-recommends \
             pandoc texlive-xetex texlive-latex-recommended texlive-fonts-recommended lmodern
@@ -256,20 +341,20 @@ jobs:
       - name: Run the verification tests
         if: ${{ !cancelled() && steps.build.conclusion == 'success' && env.FULL_SUITES == 'true' }}
         run: >
-          ./scripts/unix/ctest_suite.sh verification -j "${CTEST_JOBS}"
+          ./scripts/unix/ctest_suite.sh verification -j "${CTEST_JOBS}" ${PDF_OPTION}
           --junit test-results/verification.xml
 
       - name: Run the comparison tests
         if: ${{ !cancelled() && steps.build.conclusion == 'success' && env.FULL_SUITES == 'true' }}
         run: >
-          ./scripts/unix/ctest_suite.sh comparison -j "${CTEST_JOBS}"
+          ./scripts/unix/ctest_suite.sh comparison -j "${CTEST_JOBS}" ${PDF_OPTION}
           --junit test-results/comparison.xml
 
       # Runs last of the CTest suites, so the regression report describes the long run.
       - name: Run the long regression tests
         if: ${{ !cancelled() && steps.build.conclusion == 'success' && env.FULL_SUITES == 'true' }}
         run: >
-          ./scripts/unix/ctest_suite.sh regression --long -j "${CTEST_JOBS}"
+          ./scripts/unix/ctest_suite.sh regression --long -j "${CTEST_JOBS}" ${PDF_OPTION}
           --junit test-results/regression-long.xml
 
       - name: Run the demo cases against their baselines
@@ -287,7 +372,7 @@ jobs:
 
       # The report generators keep going when the PDF conversion fails.
       - name: Check that the PDF reports were written
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' && env.FULL_SUITES == 'true' }}
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && env.FULL_SUITES == 'true' && matrix.pdf }}
         run: |
           status=0
           for report in \
@@ -328,7 +413,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: chrono-linux-results
+          name: chrono-${{ matrix.id }}-results
           path: |
             build/test-results/
             build/Testing/Temporary/LastTest.log
@@ -341,7 +426,7 @@ jobs:
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: chrono-linux-reports
+          name: chrono-${{ matrix.id }}-reports
           path: |
             build/bin/Release/results/tests/*/report/
             build/bin/Release/results/tests/**/plots/

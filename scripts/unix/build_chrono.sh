@@ -3,9 +3,11 @@
 #
 # Implements the portable recipe in docs/build/BUILD_CHRONO.md: release tag
 # 10.0.0, Parsers + HDF5 + OpenMP, CH_USE_SIMD=OFF and a 16-byte Eigen
-# alignment (the Eigen ABI contract of SEAStack::Core), no Python link.
+# alignment (the Eigen ABI contract of SEAStack::Core), no Python link. On
+# macOS, Eigen's internal OpenMP parallelism is off (CH_USE_EIGEN_OPENMP=OFF),
+# as in the released macOS packages.
 #
-# Usage: scripts/unix/build_chrono.sh --prefix DIR [options]
+# Usage: scripts/unix/build_chrono.sh --prefix DIR [options] [-- CMAKE_ARG...]
 #   --prefix DIR        Install prefix (required), e.g. /opt/chrono-10.0.0
 #   --work-dir DIR      Source and build directory
 #                       (default: ${TMPDIR:-/tmp}/seastack-chrono-10.0.0)
@@ -14,6 +16,10 @@
 #   --prefix-path PATH  Extra CMAKE_PREFIX_PATH (e.g. the VSG install prefix)
 #   --jobs N            Parallel build jobs (default: CMake/Ninja default)
 #   -h, --help          This help
+#   -- CMAKE_ARG...     Extra arguments for the Chrono CMake configure, e.g. on
+#                       macOS with Homebrew:
+#                         -- "-DEIGEN3_INCLUDE_DIR=$(brew --prefix eigen@3)/include/eigen3"
+#                            "-DOpenMP_ROOT=$(brew --prefix libomp)"
 #
 # Prerequisites: git, cmake, a C++17 compiler, Eigen3, HDF5 and OpenMP (see
 # docs/build/BUILD_MACOS.md). Ninja is used when it is on PATH.
@@ -33,8 +39,9 @@ WORK_DIR="${TMPDIR:-/tmp}/seastack-chrono-${CHRONO_TAG}"
 ENABLE_VSG=OFF
 PREFIX_PATH=""
 JOBS=""
+EXTRA_CMAKE_ARGS=()
 
-usage() { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; }
 fail() { echo "[FAIL] $*" >&2; exit 1; }
 
 while [[ $# -gt 0 ]]; do
@@ -44,6 +51,7 @@ while [[ $# -gt 0 ]]; do
     --vsg) ENABLE_VSG=ON; shift ;;
     --prefix-path) PREFIX_PATH="$2"; shift 2 ;;
     --jobs) JOBS="$2"; shift 2 ;;
+    --) shift; EXTRA_CMAKE_ARGS=("$@"); break ;;
     -h|--help) usage; exit 0 ;;
     *) echo "[FAIL] unknown argument: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -92,13 +100,17 @@ cmake_args=(
   -DCH_USE_SIMD=OFF
   -DCMAKE_DISABLE_FIND_PACKAGE_Python3=ON
 )
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  cmake_args+=(-DCH_USE_EIGEN_OPENMP=OFF)
+fi
 if command -v ninja >/dev/null; then
   cmake_args+=(-G Ninja)
 fi
 if [[ -n "${PREFIX_PATH}" ]]; then
   cmake_args+=("-DCMAKE_PREFIX_PATH=${PREFIX_PATH}")
 fi
-cmake "${cmake_args[@]}"
+# Bash 3.2 (macOS) with set -u: an empty array must not be expanded directly.
+cmake "${cmake_args[@]}" ${EXTRA_CMAKE_ARGS[@]+"${EXTRA_CMAKE_ARGS[@]}"}
 
 echo ""
 echo ">> Build"
