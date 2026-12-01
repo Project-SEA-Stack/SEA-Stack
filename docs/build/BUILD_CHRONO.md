@@ -134,6 +134,18 @@ cmake --build /path/to/chrono-build --parallel
 cmake --install /path/to/chrono-build
 ```
 
+[`scripts/unix/build_chrono.sh`](../../scripts/unix/build_chrono.sh) runs this
+recipe for the pinned `10.0.0` tag and checks the result:
+
+```bash
+./scripts/unix/build_chrono.sh --prefix /path/to/chrono-install                                  # headless
+./scripts/unix/build_chrono.sh --prefix /path/to/chrono-install --vsg --prefix-path /path/to/vsg-install
+```
+
+It also turns off the optional Python parser
+(`CMAKE_DISABLE_FIND_PACKAGE_Python3=ON`), so no Chrono library links Python.
+The continuous integration workflow builds Chrono with the same script.
+
 Notes:
 
 - **`CH_USE_SIMD=OFF`** is what keeps `-march=native` out of Chrono objects and

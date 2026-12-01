@@ -117,3 +117,141 @@ jobs:
             build/build-diagnostics.log
           if-no-files-found: warn
           retention-days: 14
+
+  chrono-linux:
+    name: Chrono build, unit and regression tests (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            ninja-build libeigen3-dev libhdf5-dev
+
+      # pytest runs tests/unit/python/test_demo_features.py, which is skipped without it.
+      - name: Install Python packages
+        run: |
+          python3 -m pip install --requirement tests/regression/run_seastack/requirements.txt
+          python3 -m pip install pytest
+
+      - name: Record the environment
+        run: |
+          echo "Runner: ${RUNNER_OS} ${RUNNER_ARCH}, image ${ImageOS:-unknown} ${ImageVersion:-unknown}"
+          echo "CPUs: $(nproc)"
+          grep -m1 'model name' /proc/cpuinfo || true
+          free -g | sed -n '1,2p'
+          df -h .
+          cmake --version | head -n 1
+          echo "ninja $(ninja --version)"
+          c++ --version | head -n 1
+          python3 --version
+          python3 -m pip list --format=freeze | grep -i -E '^(numpy|h5py|pyyaml|matplotlib|pytest)=='
+          echo "OMP_NUM_THREADS=${OMP_NUM_THREADS} CTEST_JOBS=${CTEST_JOBS}"
+
+      # Chrono is built by scripts/unix/build_chrono.sh and reused until that
+      # script, the runner image or the compiler version changes.
+      - name: Locate the Chrono installation
+        id: chrono
+        run: |
+          echo "prefix=${HOME}/seastack-deps/chrono-10.0.0" >> "${GITHUB_OUTPUT}"
+          echo "compiler=gcc-$(c++ -dumpfullversion)" >> "${GITHUB_OUTPUT}"
+
+      - name: Restore the Chrono installation
+        id: chrono-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.chrono.outputs.prefix }}
+          key: chrono-ubuntu-24.04-${{ steps.chrono.outputs.compiler }}-${{ hashFiles('scripts/unix/build_chrono.sh') }}
+
+      - name: Build Chrono
+        if: ${{ steps.chrono-cache.outputs.cache-hit != 'true' }}
+        env:
+          CHRONO_PREFIX: ${{ steps.chrono.outputs.prefix }}
+        run: |
+          ./scripts/unix/build_chrono.sh --prefix "${CHRONO_PREFIX}" --work-dir "${RUNNER_TEMP}/chrono-work"
+          rm -rf "${RUNNER_TEMP}/chrono-work"
+          du -sh "${CHRONO_PREFIX}"
+
+      # Saved here, not at the end of the job, so that a test failure does not
+      # discard the Chrono build.
+      - name: Save the Chrono installation
+        if: ${{ steps.chrono-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.chrono.outputs.prefix }}
+          key: ${{ steps.chrono-cache.outputs.cache-primary-key }}
+
+      # The Chrono libraries are outside the system library path, so the test
+      # executables need LD_LIBRARY_PATH (docs/build/RELEASE_CHECKLIST.md).
+      - name: Write build-config.json
+        env:
+          CHRONO_PREFIX: ${{ steps.chrono.outputs.prefix }}
+        run: |
+          config_file="$(find "${CHRONO_PREFIX}" -name ChronoConfig.cmake -print | head -n 1)"
+          test -n "${config_file}"
+          printf '{"ChronoDir": "%s", "PythonRoot": "%s", "HDF5Dir": "", "Generator": ""}\n' \
+            "$(dirname "${config_file}")" "${pythonLocation}" > build-config.json
+          cat build-config.json
+          echo "LD_LIBRARY_PATH=${CHRONO_PREFIX}/lib" >> "${GITHUB_ENV}"
+
+      - name: Build
+        id: build
+        run: ./scripts/unix/build.sh --moordyn --external --demos --verbose
+
+      - name: Run the unit tests
+        run: ./scripts/unix/ctest_suite.sh unit -j "${CTEST_JOBS}" --junit test-results/unit.xml
+
+      - name: Run the regression tests
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        run: >
+          ./scripts/unix/ctest_suite.sh regression -j "${CTEST_JOBS}" --no-pdf
+          --junit test-results/regression.xml
+
+      - name: Run the external-module tests
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        run: >
+          ctest --test-dir build -C Release -L '^external$' --no-tests=error
+          --output-on-failure -j "${CTEST_JOBS}"
+          --output-junit test-results/external.xml
+
+      # CTest exits with 0 when a test is skipped. Fail unless every test ran.
+      - name: Check that every test ran and passed
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        run: |
+          status=0
+          for suite in unit regression external; do
+            python3 scripts/ci/check_ctest_junit.py "build/test-results/${suite}.xml" \
+              --summary "${GITHUB_STEP_SUMMARY}" || status=1
+          done
+          exit "${status}"
+
+      - name: Record disk use
+        if: ${{ !cancelled() }}
+        run: |
+          df -h .
+          du -sh build || true
+
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chrono-linux-results
+          path: |
+            build/test-results/
+            build/Testing/Temporary/LastTest.log
+            build/build-diagnostics.log
+            build/bin/Release/results/tests/regression/report/
+          if-no-files-found: warn
+          retention-days: 14
