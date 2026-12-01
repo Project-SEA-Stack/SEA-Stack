@@ -1,6 +1,6 @@
 # Radiated-wave visualisation spike
 
-Python checks of the physics behind the planned radiated-wave overlay. They
+Python checks of the physics behind the viewer's radiated-wave overlay. They
 use only the existing demo `.h5` files; no new BEM preprocessing is needed.
 These are not production code.
 
@@ -30,20 +30,10 @@ Plots and JSON summaries go to `results/`.
   constant was derived from a small-body point source and from an incident ×
   radiated flux balance. S5 checks it by causality (best within ±5–25°).
 
-## Data issues found (since fixed)
+## Demo data
 
-The spike found two problems in the demo data. Both are fixed in the shipped
-files; the scripts assume the fixed data.
-
-- **Conjugated excitation phases.** The in-repo Capytaine scripts (`run_bem.py`)
-  wrote `np.angle(F)` in Capytaine's e^{−iωt} convention, so the phases in
-  `5sa*.h5`, `trimaran.h5` and `wigley_directional.h5` were conjugated relative
-  to what SEA-Stack expects. The scripts now conjugate F before writing;
-  `trimaran.h5` and `wigley_directional.h5` were converted in place with
-  `scripts/fix_capytaine_excitation_phase.py`.
-- **Aliased K(t) in the 5SA files.** Both were generated with `--quick`
-  (30 frequencies), so the cosine sum for K(t) repeated within the 60 s RIRF
-  (every 36.8 s for `5sa_directional.h5`). Transforming K directly gave about
-  3× the true B. Both files were regenerated at full resolution (200 and 400
-  frequencies). Files without stored B still go through `rwlib.b_from_k_fit`,
-  which fits K on the stored BEM grid.
+The scripts assume the demo `.h5` files as shipped since v1.1. Two problems
+in the earlier files (conjugated excitation phases, and an aliased K(t) in
+the 5SA files) were found here and fixed in that release; see
+`docs/build/RELEASE_NOTES_v1.1.md`. Files without stored B go through
+`rwlib.b_from_k_fit`, which fits K on the stored BEM grid.
