@@ -510,6 +510,16 @@ build_unit_test(test_excitation_frequency_sums)
 target_link_libraries(test_excitation_frequency_sums PRIVATE SEAStack::Hydro)
 set_tests_properties(test_excitation_frequency_sums PROPERTIES LABELS "unit;chrono-free")
 
+# Wave components from an elevation record against a direct Fourier transform (Chrono-free)
+build_unit_test(test_eta_file_components)
+target_link_libraries(test_eta_file_components PRIVATE SEAStack::Hydro)
+set_tests_properties(test_eta_file_components PROPERTIES LABELS "unit;chrono-free")
+
+# Incident elevation series at the origin against the sum over wave components (Chrono-free)
+build_unit_test(test_elevation_time_series)
+target_link_libraries(test_elevation_time_series PRIVATE SEAStack::Hydro)
+set_tests_properties(test_elevation_time_series PROPERTIES LABELS "unit;chrono-free")
+
 # Live wave period / direction: guardrails, crossfade, FD excitation (Chrono-free)
 build_unit_test(test_sea_state_change)
 target_link_libraries(test_sea_state_change PRIVATE SEAStack::Hydro)

@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <stdexcept>
 #include <vector>
 
@@ -205,6 +206,59 @@ double LinearDirectionalWaveField::GetElevation(const Eigen::Vector3d& position,
     Eigen::VectorXd scratch;
     const Eigen::VectorXd& amplitudes = AmplitudesAt(time, scratch);
     return (amplitudes.array() * phase_args.cos()).sum();
+}
+
+std::pair<std::vector<double>, std::vector<double>>
+LinearDirectionalWaveField::ComputeElevationTimeSeries(double t_start, double t_end, double dt) const {
+    if (!layers_.empty()) {
+        return WaveBase::ComputeElevationTimeSeries(t_start, t_end, dt);
+    }
+
+    // At the origin, eta(t) = sum_i A_i cos(phi_i - omega_i t). The components
+    // of one frequency omega_m add up to a single cosine:
+    //   sum_{i: omega_i = omega_m} A_i cos(phi_i - omega_m t) = R_m cos(psi_m - omega_m t)
+    //   R_m cos(psi_m) = sum A_i cos(phi_i),   R_m sin(psi_m) = sum A_i sin(phi_i)
+    // A frequency with one component keeps its A_i and phi_i.
+    const Eigen::Index n_comp = amplitudes_.size();
+    std::map<double, Eigen::Index> group_of_omega;  // numbered in order of first appearance
+    std::vector<Eigen::Index> group(static_cast<std::size_t>(n_comp));
+    for (Eigen::Index i = 0; i < n_comp; ++i) {
+        const auto next_group = static_cast<Eigen::Index>(group_of_omega.size());
+        group[static_cast<std::size_t>(i)] = group_of_omega.try_emplace(omegas_[i], next_group).first->second;
+    }
+    const auto n_groups = static_cast<Eigen::Index>(group_of_omega.size());
+
+    Eigen::ArrayXd group_omega(n_groups), group_amplitude(n_groups), group_phase(n_groups);
+    Eigen::ArrayXd sum_cos = Eigen::ArrayXd::Zero(n_groups);
+    Eigen::ArrayXd sum_sin = Eigen::ArrayXd::Zero(n_groups);
+    std::vector<int> group_size(static_cast<std::size_t>(n_groups), 0);
+    for (Eigen::Index i = 0; i < n_comp; ++i) {
+        const Eigen::Index m = group[static_cast<std::size_t>(i)];
+        group_omega[m] = omegas_[i];
+        group_amplitude[m] = amplitudes_[i];
+        group_phase[m] = phases_[i];
+        sum_cos[m] += amplitudes_[i] * std::cos(phases_[i]);
+        sum_sin[m] += amplitudes_[i] * std::sin(phases_[i]);
+        ++group_size[static_cast<std::size_t>(m)];
+    }
+    for (Eigen::Index m = 0; m < n_groups; ++m) {
+        if (group_size[static_cast<std::size_t>(m)] > 1) {
+            group_amplitude[m] = std::hypot(sum_cos[m], sum_sin[m]);
+            group_phase[m] = std::atan2(sum_sin[m], sum_cos[m]);
+        }
+    }
+
+    const int n = static_cast<int>(std::ceil((t_end - t_start) / dt)) + 1;
+    std::vector<double> times(n);
+    std::vector<double> elevations(n);
+    Eigen::ArrayXd phase_args(n_groups);
+    for (int i = 0; i < n; ++i) {
+        const double t = t_start + i * dt;
+        times[i] = t;
+        phase_args = group_phase - group_omega * t;
+        elevations[i] = (group_amplitude * phase_args.cos()).sum();
+    }
+    return {times, elevations};
 }
 
 Eigen::Vector2d LinearDirectionalWaveField::GetElevationGradientXY(

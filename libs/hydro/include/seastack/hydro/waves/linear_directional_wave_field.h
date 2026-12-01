@@ -54,6 +54,14 @@ class LinearDirectionalWaveField : public WaveBase {
     /// Surface slope (d_eta/dx, d_eta/dy) at a given position and time.
     Eigen::Vector2d GetElevationGradientXY(const Eigen::Vector3d& position, double time) const override;
 
+    /// Elevation at the origin over a uniform time grid (see WaveBase).
+    /// Components of the same frequency are added into one cosine first, so
+    /// a sea with directional spreading costs one cosine per frequency and
+    /// time. For a sea whose frequencies all differ the values are those of
+    /// GetElevation() at the origin.
+    std::pair<std::vector<double>, std::vector<double>>
+    ComputeElevationTimeSeries(double t_start, double t_end, double dt) const override;
+
     /// Elevation using only the max_components largest-amplitude components (for faster visualization).
     double GetElevationForVisualization(const Eigen::Vector3d& position, double time, int max_components) const;
 

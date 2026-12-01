@@ -126,8 +126,9 @@ class WaveBase {
     /// models with components give their directions in GetWaveComponents().
     virtual std::optional<double> GetEtaRecordDirection() const { return std::nullopt; }
 
-    /// Compute elevation at the origin over a uniform time grid.
-    std::pair<std::vector<double>, std::vector<double>>
+    /// Compute elevation at the origin over a uniform time grid:
+    /// (times, elevations) at t_start, t_start + dt, ... up to t_end.
+    virtual std::pair<std::vector<double>, std::vector<double>>
     ComputeElevationTimeSeries(double t_start, double t_end, double dt) const;
 
     void SetNumBodies(unsigned int n) { num_bodies_ = n; }
