@@ -119,6 +119,14 @@ if(TARGET seastack_hydro_io)
         "SEASTACK_TEST_RM3_H5_FILE=\"${_seastack_test_rm3_h5}\""
         "SEASTACK_TEST_SPHERE_H5_FILE=\"${CMAKE_SOURCE_DIR}/data/demos/run_seastack/iea_sphere/assets/hydroData/sphere.h5\"")
     set_tests_properties(test_radiation_ss_reporting PROPERTIES LABELS "unit;chrono-free")
+
+    # RadiationComponent on the bundled sphere and RM3 kernels against a direct sum
+    build_unit_test(test_radiation_component)
+    target_link_libraries(test_radiation_component PRIVATE SEAStack::HydroIO)
+    target_compile_definitions(test_radiation_component PRIVATE
+        "SEASTACK_TEST_RM3_H5_FILE=\"${_seastack_test_rm3_h5}\""
+        "SEASTACK_TEST_SPHERE_H5_FILE=\"${CMAKE_SOURCE_DIR}/data/demos/run_seastack/iea_sphere/assets/hydroData/sphere.h5\"")
+    set_tests_properties(test_radiation_component PROPERTIES LABELS "unit;chrono-free")
 else()
     message(STATUS "Skipping test_directional_waves (requires SEASTACK_ENABLE_HYDRO_IO)")
 endif()
@@ -478,6 +486,11 @@ set_tests_properties(test_excitation_ramp_accumulation PROPERTIES LABELS "unit;c
 build_unit_test(test_ramp_and_rirf_truncation)
 target_link_libraries(test_ramp_and_rirf_truncation PRIVATE SEAStack::Hydro)
 set_tests_properties(test_ramp_and_rirf_truncation PROPERTIES LABELS "unit;chrono-free")
+
+# Radiation convolution against a direct evaluation of its quadrature (Chrono-free, HDF5-free)
+build_unit_test(test_radiation_rirf_convolution)
+target_link_libraries(test_radiation_rirf_convolution PRIVATE SEAStack::Hydro)
+set_tests_properties(test_radiation_rirf_convolution PROPERTIES LABELS "unit;chrono-free")
 
 # Runtime wave amplitude envelope (live wave height) and FD excitation scaling (Chrono-free)
 build_unit_test(test_amplitude_envelope)
