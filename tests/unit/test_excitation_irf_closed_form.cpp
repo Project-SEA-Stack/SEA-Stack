@@ -10,14 +10,17 @@
  * trapezoid weights of the lag grid, r the start-up ramp, e the wave-height
  * envelope and eta the undisturbed elevation at the origin. For a wave made
  * of components the component evaluates the lag sum in closed form once the
- * ramp is over, with a correction for the lags still inside the ramp (see
- * excitation_irf_component.h). This test checks every branch against the
- * sum above evaluated term by term:
+ * ramp is over, and from stored partial sums over the lags while some lags
+ * still look back into the ramp (see excitation_irf_component.h). This test
+ * checks every branch against the sum above evaluated term by term:
  *   - no ramp (closed form from the start);
- *   - linear and cosine ramps: early (correction over most lags), late
- *     (few lags) and after the ramp window (closed form only);
+ *   - linear and cosine ramps: early (most lags ramping or before the
+ *     start), late (few lags) and after the ramp window (closed form only);
+ *   - times at which the first ramping lag, or the first lag before the
+ *     start, moves one lag at a time through 70 consecutive lags, so that
+ *     each falls on a stored partial sum and on every position between two;
  *   - a ramp longer than the kernel reaches forward, so that every lag is
- *     inside it at first (direct sum), then the transition to the closed form;
+ *     ramping or before the start at first;
  *   - a truncated kernel;
  *   - a change of wave height: before it enters the kernel window (closed
  *     form), while it is inside (direct sum with the envelope) and after it
@@ -72,6 +75,7 @@ struct CaseSetup {
     double truncation_time = 0.0;  // [s], 0 = full kernel
     double wave_height_change_time = -1.0;  // [s], < 0 = none; the change takes 20 s
     std::vector<double> times;  // [s] at which the force is checked
+    bool sweep_lags = false;    // also check at times that step through consecutive lags (see the file comment)
 };
 
 std::shared_ptr<LinearDirectionalWaveField> MakeWave() {
@@ -142,13 +146,26 @@ double RunCase(const CaseSetup& setup) {
     }
     const Eigen::VectorXd weights = TrapezoidWeights(tau);
 
+    std::vector<double> times = setup.times;
+    if (setup.sweep_lags) {
+        // t = tau_k puts the first lag before the start at k; t = T_r + tau_k
+        // puts the first ramping lag at k or k + 1.
+        constexpr Eigen::Index kSweep = 70;
+        const Eigen::Index first = (tau.array() < 2.0).count();  // first lag at or after 2 s
+        for (Eigen::Index k = first; k < std::min(first + kSweep, tau.size()); ++k) times.push_back(tau[k]);
+        const Eigen::Index start = (tau.array() < 2.0 - setup.ramp_duration).count();
+        for (Eigen::Index k = start; k < std::min(start + kSweep, tau.size()); ++k) {
+            times.push_back(setup.ramp_duration + tau[k]);
+        }
+    }
+
     SystemState state;
     state.bodies.resize(setup.num_bodies);
     double scale = 0.0;
     double worst = 0.0;
     std::vector<Eigen::Matrix<double, 6, 1>> expected(setup.num_bodies);
     for (int pass = 0; pass < 2; ++pass) {
-        for (double t : setup.times) {
+        for (double t : times) {
             for (int b = 0; b < setup.num_bodies; ++b) expected[b].setZero();
             for (Eigen::Index s = 0; s < tau.size(); ++s) {
                 const double t_sample = t - tau[s];
@@ -190,8 +207,9 @@ int main() {
     cases.push_back({"rm3, no ramp", rm3, 2, 0.0, RampShape::kLinear, 0.0, -1.0, {0.0, 3.7, 50.0, 300.0}});
     // 60 s ramp: lags leave it between t = -97 s and t = 217 s.
     cases.push_back({"rm3, linear ramp", rm3, 2, 60.0, RampShape::kLinear, 0.0, -1.0,
-                     {0.0, 0.01, 12.3, 59.99, 60.0, 61.0, 150.0, 216.9, 217.1, 400.0}});
-    cases.push_back({"rm3, cosine ramp", rm3, 2, 60.0, RampShape::kCosine, 0.0, -1.0, {0.0, 30.0, 100.0, 216.0, 250.0}});
+                     {0.0, 0.01, 12.3, 59.99, 60.0, 61.0, 150.0, 216.9, 217.1, 400.0}, true});
+    cases.push_back({"rm3, cosine ramp", rm3, 2, 60.0, RampShape::kCosine, 0.0, -1.0, {0.0, 30.0, 100.0, 216.0, 250.0},
+                     true});
     // 300 s ramp: every lag is inside it until t = 143 s, none after 457 s.
     cases.push_back({"rm3, ramp longer than the kernel", rm3, 2, 300.0, RampShape::kLinear, 0.0, -1.0,
                      {0.0, 100.0, 142.9, 143.1, 144.0, 300.0, 456.9, 457.1, 600.0}});
@@ -204,7 +222,9 @@ int main() {
     cases.push_back({"oswec, wave height changed at 150 s", oswec, 2, 60.0, RampShape::kLinear, 0.0, 150.0,
                      {10.0, 100.0, 119.9, 120.1, 160.0, 199.9, 200.1, 300.0}});
     cases.push_back({"oswec, linear ramp", oswec, 2, 60.0, RampShape::kLinear, 0.0, -1.0,
-                     {0.0, 29.9, 30.1, 45.0, 89.9, 90.1, 200.0}});
+                     {0.0, 29.9, 30.1, 45.0, 89.9, 90.1, 200.0}, true});
+    cases.push_back({"oswec, cosine ramp of 7.3 s", oswec, 2, 7.3, RampShape::kCosine, 0.0, -1.0,
+                     {0.0, 3.0, 7.2, 7.4, 20.0, 37.2, 37.4, 100.0}, true});
     cases.push_back({"oswec, no ramp", oswec, 2, 0.0, RampShape::kLinear, 0.0, -1.0, {0.0, 17.0, 400.0}});
 
     for (const CaseSetup& c : cases) {

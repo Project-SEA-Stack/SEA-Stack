@@ -17,6 +17,7 @@
 #include <seastack/infra/logging.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <optional>
 #include <stdexcept>
@@ -189,6 +190,7 @@ ExcitationIrfComponent::ExcitationIrfComponent(
 
     TryBuildFastPath();
     BuildClosedForm();
+    BuildRampTables();
 }
 
 void ExcitationIrfComponent::TryBuildFastPath() {
@@ -258,45 +260,203 @@ void ExcitationIrfComponent::BuildClosedForm() {
     has_closed_form_ = true;
 }
 
+std::size_t ExcitationIrfComponent::RampTableIndex(int body, int term, Eigen::Index checkpoint) const {
+    const std::size_t per_term = static_cast<std::size_t>(ramp_last_checkpoint_) + 1;
+    return (static_cast<std::size_t>(body) * static_cast<std::size_t>(ramp_terms_) + static_cast<std::size_t>(term)) *
+               per_term + static_cast<std::size_t>(checkpoint);
+}
+
+void ExcitationIrfComponent::BuildRampTables() {
+    has_ramp_tables_ = false;
+    if (!has_closed_form_ || ramp_duration_ <= 0.0) return;
+
+    const Eigen::VectorXd& tau = body_irfs_[0].time_vec;
+    const Eigen::Index n_lags = tau.size();
+    const Eigen::Index n_comp = irf_cos_wt_.cols();
+
+    // g_m(tau_j), one column per function (see the header).
+    Eigen::MatrixXd lag_functions;
+    if (ramp_shape_ == RampShape::kLinear) {
+        lag_functions.resize(n_lags, 2);
+        lag_functions.col(0).setOnes();
+        lag_functions.col(1) = tau;
+    } else if (ramp_shape_ == RampShape::kCosine) {
+        lag_functions.resize(n_lags, 3);
+        lag_functions.col(0).setOnes();
+        lag_functions.col(1) = (tau.array() * (kPi / ramp_duration_)).cos();
+        lag_functions.col(2) = (tau.array() * (kPi / ramp_duration_)).sin();
+    } else {
+        return;  // a ramp shape without this form: Compute() uses the direct sum during the start-up
+    }
+    ramp_terms_ = static_cast<int>(lag_functions.cols());
+
+    // Lags between stored partial sums: 16, doubled while the tables would
+    // need more than kMaxTableBytes.
+    constexpr double kMaxTableBytes = 64.0e6;
+    auto last_checkpoint = [n_lags](Eigen::Index block) { return (n_lags + block - 1) / block; };
+    auto table_bytes = [&](Eigen::Index block) {
+        return 2.0 * num_bodies_ * ramp_terms_ * static_cast<double>(last_checkpoint(block) + 1) * kDofPerBody *
+               static_cast<double>(n_comp) * sizeof(double);
+    };
+    ramp_block_ = 16;
+    while (table_bytes(ramp_block_) > kMaxTableBytes && ramp_block_ < n_lags) {
+        ramp_block_ *= 2;
+    }
+    ramp_last_checkpoint_ = last_checkpoint(ramp_block_);
+
+    const std::size_t n_tables = RampTableIndex(num_bodies_, 0, 0);
+    ramp_cos_tables_.assign(n_tables, Eigen::MatrixXd::Zero(n_comp, kDofPerBody));
+    ramp_sin_tables_.assign(n_tables, Eigen::MatrixXd::Zero(n_comp, kDofPerBody));
+
+    for (int b = 0; b < num_bodies_; ++b) {
+        const auto& birf = body_irfs_[b];
+        for (int m = 0; m < ramp_terms_; ++m) {
+            // K(dof, tau_j) w_j g_m(tau_j), 6 x lags.
+            const Eigen::MatrixXd scaled_kernel =
+                birf.kernel * (birf.width_vec.array() * lag_functions.col(m).array()).matrix().asDiagonal();
+            // One wave component at a time: running sums over the lags, written
+            // out at each checkpoint. Plain doubles and one thread, so the
+            // tables do not depend on the number of threads.
+            for (Eigen::Index i = 0; i < n_comp; ++i) {
+                const double* cos_i = irf_cos_wt_.col(i).data();
+                const double* sin_i = irf_sin_wt_.col(i).data();
+                std::array<double, kDofPerBody> sum_cos{};
+                std::array<double, kDofPerBody> sum_sin{};
+                for (Eigen::Index c = 1; c <= ramp_last_checkpoint_; ++c) {
+                    const Eigen::Index block_end = std::min(c * ramp_block_, n_lags);
+                    for (Eigen::Index j = (c - 1) * ramp_block_; j < block_end; ++j) {
+                        const double* k = scaled_kernel.col(j).data();
+                        for (int dof = 0; dof < kDofPerBody; ++dof) {
+                            sum_cos[dof] += k[dof] * cos_i[j];
+                            sum_sin[dof] += k[dof] * sin_i[j];
+                        }
+                    }
+                    Eigen::MatrixXd& cos_table = ramp_cos_tables_[RampTableIndex(b, m, c)];
+                    Eigen::MatrixXd& sin_table = ramp_sin_tables_[RampTableIndex(b, m, c)];
+                    for (int dof = 0; dof < kDofPerBody; ++dof) {
+                        cos_table(i, dof) = sum_cos[dof];
+                        sin_table(i, dof) = sum_sin[dof];
+                    }
+                }
+            }
+        }
+    }
+    heading_force_buffer_.resize(static_cast<std::size_t>(num_bodies_));
+    ramped_elevation_buffer_.resize(n_lags);
+    has_ramp_tables_ = true;
+}
+
+void ExcitationIrfComponent::AddLagsDirectly(double time, Eigen::Index begin, Eigen::Index end) {
+    const Eigen::Index count = end - begin;
+    if (count <= 0) return;
+    const Eigen::VectorXd& tau = body_irfs_[0].time_vec;
+
+    // r(t - tau_j) eta(t - tau_j) at these lags, as in ComputeFastPath().
+    auto ramped_elevation = ramped_elevation_buffer_.head(count);
+    ramped_elevation.noalias() = irf_cos_wt_.middleRows(begin, count) * amplitude_cos_buffer_;
+    ramped_elevation.noalias() -= irf_sin_wt_.middleRows(begin, count) * amplitude_sin_buffer_;
+    for (Eigen::Index s = 0; s < count; ++s) {
+        ramped_elevation[s] *= RampFactor(time - tau[begin + s]);
+    }
+    for (int b = 0; b < num_bodies_; ++b) {
+        const auto& birf = body_irfs_[b];
+        Eigen::Matrix<double, kDofPerBody, 1>& f_heading = heading_force_buffer_[static_cast<std::size_t>(b)];
+        for (Eigen::Index s = 0; s < count; ++s) {
+            const Eigen::Index lag = begin + s;
+            f_heading += birf.kernel.col(lag) * (birf.width_vec[lag] * ramped_elevation[s]);
+        }
+    }
+}
+
+void ExcitationIrfComponent::ComputeRampWindow(double time, Eigen::Index first_ramping, Eigen::Index first_zero) {
+    const Eigen::Index n_lags = body_irfs_[0].time_vec.size();
+    auto lag_of = [this, n_lags](Eigen::Index checkpoint) { return std::min(checkpoint * ramp_block_, n_lags); };
+
+    // Checkpoints around the two ends of the ramping lags [first_ramping, first_zero):
+    //   full   the last one at or before first_ramping: every lag before it is fully ramped
+    //   begin  the first one at or after first_ramping
+    //   end    the last one at or before first_zero
+    const Eigen::Index full = first_ramping / ramp_block_;
+    const Eigen::Index begin = std::min((first_ramping + ramp_block_ - 1) / ramp_block_, ramp_last_checkpoint_);
+    const Eigen::Index end = (first_zero == n_lags) ? ramp_last_checkpoint_ : first_zero / ramp_block_;
+    const bool has_table_range = begin < end;  // ramping lags [lag_of(begin), lag_of(end)) come from the tables
+
+    // r(t - tau) = sum_m h_m(t) g_m(tau) for the ramping lags (see the header).
+    std::array<double, 3> h{};
+    if (ramp_shape_ == RampShape::kLinear) {
+        h[0] = time / ramp_duration_;
+        h[1] = -1.0 / ramp_duration_;
+    } else {
+        const double angle = kPi * time / ramp_duration_;
+        h[0] = 0.5;
+        h[1] = -0.5 * std::cos(angle);
+        h[2] = -0.5 * std::sin(angle);
+    }
+
+    // sum_i A_i [ (partial sum with cos)_i cos(theta_i) - (partial sum with sin)_i sin(theta_i) ] for one table.
+    auto table_force = [this](int body, int term, Eigen::Index checkpoint) -> Eigen::Matrix<double, kDofPerBody, 1> {
+        const std::size_t index = RampTableIndex(body, term, checkpoint);
+        return ramp_cos_tables_[index].transpose() * amplitude_cos_buffer_ -
+               ramp_sin_tables_[index].transpose() * amplitude_sin_buffer_;
+    };
+
+    for (int b = 0; b < num_bodies_; ++b) {
+        Eigen::Matrix<double, kDofPerBody, 1> f_heading = table_force(b, 0, full);  // fully ramped lags before `full`
+        if (has_table_range) {
+            for (int m = 0; m < ramp_terms_; ++m) {
+                f_heading += h[static_cast<std::size_t>(m)] * (table_force(b, m, end) - table_force(b, m, begin));
+            }
+        }
+        heading_force_buffer_[static_cast<std::size_t>(b)] = f_heading;
+    }
+
+    // The lags between the checkpoints and the ends of the ranges.
+    if (has_table_range) {
+        AddLagsDirectly(time, lag_of(full), lag_of(begin));
+        AddLagsDirectly(time, lag_of(end), first_zero);
+    } else {
+        AddLagsDirectly(time, lag_of(full), first_zero);
+    }
+}
+
 bool ExcitationIrfComponent::ComputeClosedForm(const SystemState& state, double time, double wave_height_factor,
                                                BodyForces& inout_forces) {
     const Eigen::VectorXd& tau = body_irfs_[0].time_vec;
     const Eigen::Index n_lags = tau.size();
 
-    // Lags still inside the ramp: t - tau_j < T_r, i.e. tau_j > t - T_r.
-    // The lag grid increases, so they are the lags from `first_in_ramp` on.
-    Eigen::Index first_in_ramp = n_lags;
+    // Lags by the value of the ramp at their sample time t - tau_j. The lag
+    // grid increases, so:
+    //   j < first_ramping                 t - tau_j >= T_r, r = 1
+    //   first_ramping <= j < first_zero   0 < r < 1
+    //   j >= first_zero                   t - tau_j <= 0, r = 0
+    Eigen::Index first_ramping = n_lags;
+    Eigen::Index first_zero = n_lags;
     if (ramp_duration_ > 0.0) {
         const double* begin = tau.data();
-        first_in_ramp = std::upper_bound(begin, begin + n_lags, time - ramp_duration_) - begin;
-        if (first_in_ramp == 0) {
-            return false;  // every lag is inside the ramp: the direct sum costs less
-        }
+        first_ramping = std::upper_bound(begin, begin + n_lags, time - ramp_duration_) - begin;
+        first_zero = std::lower_bound(begin, begin + n_lags, time) - begin;
     }
-    const Eigen::Index n_in_ramp = n_lags - first_in_ramp;
+    const bool ramp_over = first_ramping == n_lags;
+    if (!ramp_over && !has_ramp_tables_) {
+        return false;
+    }
 
     // A_i cos(theta_i) and A_i sin(theta_i), theta_i = phi_i - omega_i t.
     phase_buffer_ = comp_phases_.array() - comp_omegas_.array() * time;
     amplitude_cos_buffer_ = (comp_amplitudes_.array() * phase_buffer_.cos()).matrix();
     amplitude_sin_buffer_ = (comp_amplitudes_.array() * phase_buffer_.sin()).matrix();
 
-    // Elevation excess at the lags inside the ramp: [1 - r(t - tau_j)] eta(t - tau_j).
-    if (n_in_ramp > 0) {
-        ramp_excess_buffer_.noalias() = irf_cos_wt_.bottomRows(n_in_ramp) * amplitude_cos_buffer_;
-        ramp_excess_buffer_.noalias() -= irf_sin_wt_.bottomRows(n_in_ramp) * amplitude_sin_buffer_;
-        for (Eigen::Index s = 0; s < n_in_ramp; ++s) {
-            ramp_excess_buffer_[s] *= 1.0 - RampFactor(time - tau[first_in_ramp + s]);
-        }
+    if (!ramp_over) {
+        ComputeRampWindow(time, first_ramping, first_zero);
     }
 
     // Excitation in each body's heading frame, rotated to world (heading_frame.h).
     for (int b = 0; b < num_bodies_; ++b) {
-        const auto& birf = body_irfs_[b];
-        Eigen::Matrix<double, kDofPerBody, 1> f_heading =
-            closed_form_cos_[b] * amplitude_cos_buffer_ - closed_form_sin_[b] * amplitude_sin_buffer_;
-        for (Eigen::Index s = 0; s < n_in_ramp; ++s) {
-            const Eigen::Index lag = first_in_ramp + s;
-            f_heading -= birf.kernel.col(lag) * (birf.width_vec[lag] * ramp_excess_buffer_[s]);
+        Eigen::Matrix<double, kDofPerBody, 1> f_heading;
+        if (ramp_over) {
+            f_heading = closed_form_cos_[b] * amplitude_cos_buffer_ - closed_form_sin_[b] * amplitude_sin_buffer_;
+        } else {
+            f_heading = heading_force_buffer_[static_cast<std::size_t>(b)];
         }
         f_heading *= wave_height_factor;
         const Eigen::Matrix3d heading_to_world = HeadingToWorld(state.bodies[b]);
