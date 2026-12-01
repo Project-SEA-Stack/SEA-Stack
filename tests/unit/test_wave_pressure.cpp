@@ -84,6 +84,17 @@ std::vector<WaveComponent> MakeDirectionalSea(double depth) {
             MakeComponent(0.1, 2.5, depth, 3.0, 1.0)};
 }
 
+/// The first `count` components of a 16-component sea whose first four are
+/// those of MakeDirectionalSea.
+std::vector<WaveComponent> MakeSeaWithComponents(double depth, int count) {
+    std::vector<WaveComponent> comps = MakeDirectionalSea(depth);
+    for (int i = 0; i < 12; ++i) {
+        comps.push_back(MakeComponent(0.05 + 0.01 * i, 0.5 + 0.13 * i, depth, 0.4 * i - 2.0, 0.9 * i));
+    }
+    comps.resize(static_cast<std::size_t>(count));
+    return comps;
+}
+
 }  // namespace
 
 int main() {
@@ -138,10 +149,13 @@ int main() {
     }
 
     // Batched GetElevationAndPressureHead matches the per-point functions, for
-    // points above and below the surface. 81 x 81 x 4 points with 4 components
-    // exceed the OpenMP threshold, so the threaded path is exercised.
+    // points above and below the surface. A regular wave (1 component) and
+    // the 4-component sea take the path that works through the points one
+    // component at a time; 16 components take the point-by-point path, and
+    // 81 x 81 x 4 points exceed its OpenMP threshold, so it runs threaded.
+    for (int n_components : {1, 4, 16}) {
     for (double depth : {0.0, 30.0, 6.0, 500.0}) {
-        const auto comps = MakeDirectionalSea(depth);
+        const auto comps = MakeSeaWithComponents(depth, n_components);
         LinearDirectionalWaveField field(comps, depth);
         double sum_a = 0.0;
         for (const auto& c : comps) sum_a += c.amplitude;
@@ -178,7 +192,8 @@ int main() {
                                             std::abs(head[j] - field.GetDynamicPressureHead(p, t, eta_ref)));
                 }
             }
-            const std::string tag = ", depth " + std::to_string(depth) + ", scale " + std::to_string(scale);
+            const std::string tag = ", " + std::to_string(n_components) + " component(s), depth " +
+                                    std::to_string(depth) + ", scale " + std::to_string(scale);
             TEST_NEAR(max_eta_err, 0.0, 1e-12 * sum_a, "batched eta matches GetElevation" + tag);
             TEST_NEAR(max_head_err, 0.0, 1e-12 * sum_a, "batched head matches GetDynamicPressureHead" + tag);
             TEST_ASSERT(zero_above, "batched head is zero above the surface" + tag);
@@ -195,8 +210,10 @@ int main() {
         field.GetElevationAndPressureHead(cloud, 3.1, 1.0, eta_n, &head_n);
         omp_set_num_threads(max_threads);
         TEST_ASSERT(eta_1 == eta_n && head_1 == head_n,
-                    "batched results identical for 1 and N threads, depth " + std::to_string(depth));
+                    "batched results identical for 1 and N threads, " + std::to_string(n_components) +
+                        " component(s), depth " + std::to_string(depth));
 #endif
+    }
     }
 
     // Default WaveBase implementation (eta table: elevation only, no pressure field).

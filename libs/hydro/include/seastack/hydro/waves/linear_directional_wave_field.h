@@ -42,9 +42,11 @@ class LinearDirectionalWaveField : public WaveBase {
     double GetDynamicPressureHead(const Eigen::Vector3d& position, double time, double elevation) const override;
 
     /// Batched elevation and pressure head (see WaveBase). Each component's
-    /// cosine is evaluated once per point and shared by both outputs; points
-    /// are processed in parallel with OpenMP when the workload is large.
-    /// Results do not depend on the thread count.
+    /// cosine is evaluated once per point and shared by both outputs. A
+    /// regular wave or a few components are worked through one component at
+    /// a time, with one array operation over all points; otherwise the points
+    /// are taken one at a time, in parallel with OpenMP when the workload is
+    /// large. Results do not depend on the thread count.
     void GetElevationAndPressureHead(const Eigen::Matrix3Xd& points,
                                      double time,
                                      double elevation_scale,
@@ -168,6 +170,16 @@ class LinearDirectionalWaveField : public WaveBase {
     /// Components with non-zero layer weight at `time`, as (first, count);
     /// all components when there are no layers.
     std::pair<Eigen::Index, Eigen::Index> ActiveComponents(double time) const;
+
+    /// GetElevationAndPressureHead for components [first, first + count),
+    /// one component at a time with array operations over the points.
+    void ElevationAndPressureHeadByComponent(const Eigen::Matrix3Xd& points,
+                                             double time,
+                                             double elevation_scale,
+                                             Eigen::Index first,
+                                             Eigen::Index count,
+                                             Eigen::VectorXd& elevation,
+                                             Eigen::VectorXd* pressure_head) const;
 
     /// Cosine excitation ramp: 0.5*(1 - cos(pi*t/T_ramp)); 1 if no ramp or t >= T_ramp.
     double ExcitationRampFactor(double time) const;

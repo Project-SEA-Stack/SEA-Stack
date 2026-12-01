@@ -472,6 +472,16 @@ void LinearDirectionalWaveField::GetElevationAndPressureHead(const Eigen::Matrix
     const std::pair<Eigen::Index, Eigen::Index> active = ActiveComponents(time);
     const Eigen::Index c0 = active.first;
     const Eigen::Index n_comp = active.second;
+
+    // A regular wave, or a few components: the loop below would handle arrays
+    // of one or a few entries at every point. Working through the points one
+    // component at a time gives arrays as long as the number of points.
+    constexpr Eigen::Index kFewComponents = 8;
+    if (n_comp >= 1 && n_comp <= kFewComponents) {
+        ElevationAndPressureHeadByComponent(points, time, elevation_scale, c0, n_comp, elevation, pressure_head);
+        return;
+    }
+
     const auto kx = kx_.segment(c0, n_comp).array();
     const auto ky = ky_.segment(c0, n_comp).array();
     const auto wavenumbers = wavenumbers_.segment(c0, n_comp);
@@ -527,6 +537,84 @@ void LinearDirectionalWaveField::GetElevationAndPressureHead(const Eigen::Matrix
             (*pressure_head)[j] = (amplitudes.array() * depth_factor * cos_phase).sum();
         }
     }
+}
+
+void LinearDirectionalWaveField::ElevationAndPressureHeadByComponent(const Eigen::Matrix3Xd& points,
+                                                                     double time,
+                                                                     double elevation_scale,
+                                                                     Eigen::Index first,
+                                                                     Eigen::Index count,
+                                                                     Eigen::VectorXd& elevation,
+                                                                     Eigen::VectorXd* pressure_head) const {
+    const Eigen::Index n_points = points.cols();
+
+    // Coordinates as arrays over the points (a row of `points` is not contiguous in memory).
+    const Eigen::ArrayXd x = points.row(0).transpose();
+    const Eigen::ArrayXd y = points.row(1).transpose();
+    const Eigen::ArrayXd z = points.row(2).transpose();
+
+    Eigen::VectorXd scratch;
+    const Eigen::VectorXd& amplitudes = AmplitudesAt(time, scratch);
+
+    // cos_phase(j, i) = cos(kx_i x_j + ky_i y_j + phi_i - omega_i t), kept for the pressure head.
+    // eta_j = scale * sum_i A_i cos_phase(j, i)
+    Eigen::ArrayXXd cos_phase(n_points, count);
+    Eigen::ArrayXd eta(n_points);
+    for (Eigen::Index i = 0; i < count; ++i) {
+        const Eigen::Index c = first + i;
+        const double theta = phases_[c] - omegas_[c] * time;
+        cos_phase.col(i) = (kx_[c] * x + ky_[c] * y + theta).cos();
+        if (i == 0) {
+            eta = amplitudes[c] * cos_phase.col(i);
+        } else {
+            eta += amplitudes[c] * cos_phase.col(i);
+        }
+    }
+    eta *= elevation_scale;
+    elevation = eta.matrix();
+    if (!pressure_head) return;
+
+    // Points above the surface carry no pressure.
+    const Eigen::Array<bool, Eigen::Dynamic, 1> dry = (z - mwl_ - eta) > 0.0;
+
+    // Wheeler-stretched depth below the surface, as in GetDynamicPressureHead
+    // (0 at dry points, where it is not used).
+    const bool infinite_depth = water_depth_ <= 0.0 || std::isinf(water_depth_);
+    Eigen::ArrayXd z_s(n_points);
+    if (infinite_depth) {
+        z_s = dry.select(0.0, (z - mwl_) - eta);
+    } else {
+        for (Eigen::Index j = 0; j < n_points; ++j) {
+            z_s[j] = dry[j] ? 0.0
+                            : GetWheelerStretchedPosition(Eigen::Vector3d(x[j], y[j], z[j]), eta[j], water_depth_, mwl_)
+                                      .z() - mwl_;
+        }
+    }
+
+    bool all_deep = true;
+    for (Eigen::Index i = 0; i < count; ++i) {
+        all_deep = all_deep && is_in_deep_water(std::abs(wavenumbers_[first + i]), water_depth_);
+    }
+
+    // head_j = sum_i A_i (depth factor of component i at z_s,j) cos_phase(j, i)
+    Eigen::ArrayXd head(n_points);
+    Eigen::ArrayXd depth_factor(n_points);
+    for (Eigen::Index i = 0; i < count; ++i) {
+        const Eigen::Index c = first + i;
+        if (all_deep) {
+            depth_factor = (std::abs(wavenumbers_[c]) * z_s).exp();
+        } else {
+            for (Eigen::Index j = 0; j < n_points; ++j) {
+                depth_factor[j] = dry[j] ? 0.0 : AiryPressureDepthFactor(wavenumbers_[c], z_s[j], water_depth_);
+            }
+        }
+        if (i == 0) {
+            head = amplitudes[c] * depth_factor * cos_phase.col(i);
+        } else {
+            head += amplitudes[c] * depth_factor * cos_phase.col(i);
+        }
+    }
+    *pressure_head = dry.select(0.0, head).matrix();
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

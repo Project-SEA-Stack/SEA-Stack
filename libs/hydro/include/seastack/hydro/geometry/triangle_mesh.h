@@ -30,6 +30,11 @@ struct TriangleMesh {
 
     Eigen::AlignedBox3d bounding_box() const;
 
+    /// Vertex positions in the world frame, one per column: R v + t for each
+    /// vertex v, with R and t the linear part and translation of
+    /// body_to_world. `world` is resized if needed.
+    void TransformVertices(const Eigen::Affine3d& body_to_world, Eigen::Matrix3Xd& world) const;
+
     /**
      * @brief Mesh topology diagnostics.
      */
