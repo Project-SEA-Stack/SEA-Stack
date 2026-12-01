@@ -397,15 +397,15 @@ Development follows the Google C++ style guide, Effective Modern C++ idioms, and
 
 ### 7.2 Current limitations
 
-**Current scope.** Radiation and excitation are linear potential-flow about equilibrium. Nonlinear hydrostatics (mesh buoyancy) exists; nonlinear Froude–Krylov and viscous drag do not yet. `IPTOModel` / `IController` are scalar; multi-DOF PTO and state-feedback would need interface work. Tests use custom macros (`TEST_ASSERT`, `TEST_NEAR`), not Google Test/Catch2.
+**Current scope.** Radiation and excitation are linear potential-flow about equilibrium. Nonlinear hydrostatics (mesh buoyancy) and nonlinear Froude–Krylov forces exist; viscous drag does not yet. `IPTOModel` / `IController` are scalar; multi-DOF PTO and state-feedback would need interface work. Tests use custom macros (`TEST_ASSERT`, `TEST_NEAR`), not Google Test/Catch2.
 
 **Architecture.** YAML wave construction lives in the Chrono adapter (`CreateWaveFromSettings`); moving it into `libs/hydro` would strengthen standalone use. Core headers live under `libs/core/` but use `namespace seastack::hydro` for some types—a naming cleanup for later.
 
-**Distribution.** CPack produces Windows and macOS ZIPs; Linux is a source build only. `SEASTACK_ENABLE_CHRONO=OFF` builds, but a Chrono-free installable SDK has not been fully validated.
+**Distribution.** CPack produces Windows, macOS and Linux ZIPs. `SEASTACK_ENABLE_CHRONO=OFF` builds, but a Chrono-free installable SDK has not been fully validated.
 
 ### 7.3 Future direction
 
-Nonlinear hydrodynamics (Froude–Krylov, viscous drag); multi-DOF PTO and richer control; pluggable mooring beyond MoorDyn; Python bindings; CI/CD on major OSes; Linux/macOS packaging; performance work (e.g. wave evaluation, radiation parallelism).
+Viscous drag; multi-DOF PTO and richer control; pluggable mooring beyond MoorDyn; Python bindings; CI/CD on major OSes; performance work (e.g. wave evaluation, radiation parallelism).
 
 ---
 
