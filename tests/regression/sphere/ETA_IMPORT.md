@@ -22,7 +22,6 @@ surface elevation; method comparisons use the resulting forces or motions.
 
 **Diagnostics:**
 
-- `tests/regression/sphere/diagnose_eta_failure.py` — detailed analysis and hypotheses
 - The regression status file records the time-grid coverage, displacement errors and limits.
 
 ## Verification vs comparison strategy for eta-import
