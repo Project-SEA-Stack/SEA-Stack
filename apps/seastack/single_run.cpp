@@ -1435,6 +1435,15 @@ SingleRunResult RunSingleCase(const SingleRunConfig& config) {
         double active_wall_s = 0.0;
 
         if (nogui) {
+            // Nothing draws the Chrono system in a headless run, and the replay
+            // scene above already holds the description of every spring and
+            // cable. Without this, Chrono rebuilds each spring coil every step.
+            const int links_without_shapes = seastack::chrono::RemoveLinkVisualShapes(*system);
+            if (links_without_shapes > 0) {
+                seastack::infra::debug::LogDebug("Headless run: removed the visual shapes of " +
+                                                 std::to_string(links_without_shapes) + " link(s)");
+            }
+
             const double end_time_bound = timing.HeadlessEndTime();
             if (!timing.end_time_explicit) {
                 seastack::infra::cli::LogInfo("simulation.end_time is not set in " + config.simulation_file +

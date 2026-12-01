@@ -271,6 +271,17 @@ std::vector<std::string> FindUndrawableItems(const ::chrono::ChSystem& system) {
     return items;
 }
 
+int RemoveLinkVisualShapes(::chrono::ChSystem& system) {
+    int links_changed = 0;
+    for (const auto& link : system.GetLinks()) {
+        if (link && HasVisualShapes(*link)) {
+            link->GetVisualModel()->Clear();
+            ++links_changed;
+        }
+    }
+    return links_changed;
+}
+
 VizExtractor::VizExtractor(::chrono::ChSystem* system, viz::MooringVizProvider mooring)
     : system_(system), mooring_(std::move(mooring)) {
     if (system_) {

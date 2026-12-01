@@ -231,6 +231,47 @@ int main() {
         TEST_ASSERT(seastack::chrono::FindUndrawableItems(dist_sys).empty(), "distance SEGMENT is drawable");
     }
 
+    // Headless runs remove link visual shapes after the scene is described:
+    // the extractor keeps the spring's description and still tracks its ends.
+    {
+        ::chrono::ChSystemNSC spring_sys;
+        auto a = chrono_types::make_shared<::chrono::ChBody>();
+        a->SetPos({0.0, 0.0, 5.0});
+        a->SetFixed(true);
+        a->AddVisualShape(chrono_types::make_shared<::chrono::ChVisualShapeSphere>(0.5));
+        spring_sys.AddBody(a);
+        auto b = chrono_types::make_shared<::chrono::ChBody>();
+        b->SetFixed(true);
+        spring_sys.AddBody(b);
+
+        auto pto = chrono_types::make_shared<::chrono::ChLinkTSDA>();
+        pto->Initialize(a, b, false, {0.0, 0.0, 5.0}, {0.0, 0.0, 0.0});
+        pto->AddVisualShape(chrono_types::make_shared<::chrono::ChVisualShapeSpring>(0.3, 80, 15.0));
+        spring_sys.AddLink(pto);
+        auto bare = chrono_types::make_shared<::chrono::ChLinkTSDA>();
+        bare->Initialize(a, b, false, {1.0, 0.0, 5.0}, {1.0, 0.0, 5.0});
+        spring_sys.AddLink(bare);
+
+        VizExtractor spring_ex(&spring_sys);
+        TEST_ASSERT(spring_ex.Scene().cable_lines.size() == 1 &&
+                        spring_ex.Scene().cable_lines[0].kind == CableKind::kSpring,
+                    "SPRING glyph described before removal");
+
+        TEST_ASSERT(seastack::chrono::RemoveLinkVisualShapes(spring_sys) == 1, "one link had visual shapes");
+        TEST_ASSERT(pto->GetVisualModel() && pto->GetVisualModel()->GetNumShapes() == 0, "link shapes removed");
+        TEST_ASSERT(a->GetVisualModel() && a->GetVisualModel()->GetNumShapes() == 1, "body shapes kept");
+        TEST_ASSERT(seastack::chrono::RemoveLinkVisualShapes(spring_sys) == 0, "nothing left to remove");
+
+        TEST_ASSERT(spring_ex.Scene().cable_lines.size() == 1 &&
+                        spring_ex.Scene().cable_lines[0].kind == CableKind::kSpring &&
+                        spring_ex.Scene().cable_lines[0].spring_turns == 15.0,
+                    "scene keeps the spring description");
+        pto->Initialize(a, b, false, {0.0, 0.0, 5.0}, {0.0, 0.0, -1.0});
+        const VizFrame spring_frame = spring_ex.Capture(1);
+        TEST_ASSERT(IsConsistent(spring_ex.Scene(), spring_frame), "frame matches scene after removal");
+        TEST_NEAR(spring_frame.cable_lines[0].point2[2], -1.0, 1e-12, "spring end still tracked after removal");
+    }
+
     // Undrawable content is reported so the GUI can fall back to the Chrono viewer.
     TEST_ASSERT(seastack::chrono::FindUndrawableItems(system).empty(), "box, sphere and mesh are drawable");
     {
