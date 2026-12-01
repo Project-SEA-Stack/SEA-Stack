@@ -52,15 +52,15 @@ step-by-step guides covering each extension point.
 
 We use a **fork-based workflow**. Work happens in your **GitHub fork** of the
 repository: you create a **topic branch** there, push your commits, and open a
-**pull request** to merge that branch into the upstream **`develop`** branch.
+**pull request** to merge that branch into the upstream **`dev`** branch.
 A **reviewer** (maintainer or delegate) checks the PR; after approval, it is
-**merged into `develop`**. Promoting `develop` to release branches or `main` is
+**merged into `dev`**. Promoting `dev` to release branches or `main` is
 handled by the maintainers.
 
 1. **Fork** the upstream repository on GitHub and **clone your fork** locally. If the project uses Git submodules (MoorDyn under `extern/MoorDyn`), use `git clone --recursive`, or after a plain clone run `git submodule update --init --recursive` from the **repository root** (the directory that contains `.gitmodules`).
-2. **Update `develop`** from the upstream repository (fetch and merge or
+2. **Update `dev`** from the upstream repository (fetch and merge or
    rebase so your starting point is current), then **create a branch from
-   `develop`** with a short prefix that
+   `dev`** with a short prefix that
    reflects the change, for example:
    - `feature/…` — new capability, demos, or larger additions
    - `fix/…` — bug fixes
@@ -74,7 +74,7 @@ handled by the maintainers.
    See [tests/README.md](tests/README.md); for CTest inventories and raw `ctest`, see
    [tests/TEST_SUITES_REFERENCE.md](tests/TEST_SUITES_REFERENCE.md).
 4. **Push** the branch to **your fork** and **open a pull request** against
-   **`develop`** with a clear description of the change and its motivation.
+   **`dev`** with a clear description of the change and its motivation.
 5. **Iterate with reviewers** (address feedback, update the branch as needed)
    until the PR is approved and merged.
 
