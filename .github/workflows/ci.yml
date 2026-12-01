@@ -1,0 +1,119 @@
+# Continuous integration for SEA-Stack.
+#
+# Test suites and CTest labels are described in tests/README.md and
+# tests/TEST_SUITES_REFERENCE.md. Each job uses the documented build and test
+# entry points under scripts/, so a failure here can be reproduced locally with
+# the same commands.
+name: CI
+
+on:
+  push:
+    branches:
+      - dev
+      - main
+      - 'release/**'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Thread counts are fixed so that results and timings are comparable between
+  # runs. The standard runners have 4 virtual CPUs: 2 concurrent tests, each
+  # with 2 OpenMP threads.
+  OMP_NUM_THREADS: '2'
+  OPENBLAS_NUM_THREADS: '1'
+  CTEST_JOBS: '2'
+  MPLBACKEND: Agg
+
+jobs:
+  chrono-free-linux:
+    name: Chrono-free build and tests (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            ninja-build libeigen3-dev libhdf5-dev
+
+      - name: Install Python packages
+        run: python3 -m pip install --requirement tests/regression/run_seastack/requirements.txt
+
+      - name: Record the environment
+        run: |
+          echo "Runner: ${RUNNER_OS} ${RUNNER_ARCH}, image ${ImageOS:-unknown} ${ImageVersion:-unknown}"
+          echo "CPUs: $(nproc)"
+          grep -m1 'model name' /proc/cpuinfo || true
+          free -g | sed -n '1,2p'
+          df -h .
+          cmake --version | head -n 1
+          echo "ninja $(ninja --version)"
+          c++ --version | head -n 1
+          python3 --version
+          python3 -m pip list --format=freeze | grep -i -E '^(numpy|h5py|pyyaml|matplotlib)=='
+          echo "OMP_NUM_THREADS=${OMP_NUM_THREADS} CTEST_JOBS=${CTEST_JOBS}"
+
+      # build.sh passes PythonRoot to CMake, so the tests use the interpreter
+      # that has the packages installed above.
+      - name: Write build-config.json
+        run: |
+          printf '{"ChronoDir": "", "PythonRoot": "%s", "HDF5Dir": "", "Generator": ""}\n' \
+            "${pythonLocation}" > build-config.json
+          cat build-config.json
+
+      - name: Build
+        id: build
+        run: ./scripts/unix/build.sh --no-chrono --external --verbose
+
+      - name: Run the chrono-free tests
+        id: ctest
+        run: >
+          ctest --test-dir build -C Release -L chrono-free --no-tests=error
+          --output-on-failure -j "${CTEST_JOBS}"
+          --output-junit test-results/chrono-free.xml
+
+      # CTest exits with 0 when a test is skipped. Fail unless every test ran.
+      - name: Check that every test ran and passed
+        if: ${{ !cancelled() && steps.ctest.conclusion != 'skipped' }}
+        run: >
+          python3 scripts/ci/check_ctest_junit.py build/test-results/chrono-free.xml
+          --summary "${GITHUB_STEP_SUMMARY}"
+
+      - name: Downstream-consumer check
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        run: ./scripts/unix/run_consumer_check.sh --work-dir "${RUNNER_TEMP}/consumer-check"
+
+      - name: Record disk use
+        if: ${{ !cancelled() }}
+        run: |
+          df -h .
+          du -sh build || true
+
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chrono-free-linux-results
+          path: |
+            build/test-results/
+            build/Testing/Temporary/LastTest.log
+            build/build-diagnostics.log
+          if-no-files-found: warn
+          retention-days: 14
