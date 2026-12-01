@@ -244,8 +244,16 @@ void ExcitationIrfComponent::BuildClosedForm() {
     for (std::size_t b = 0; b < body_irfs_.size(); ++b) {
         // K(dof, tau_j) w_j, then summed over the lags against cos / sin(omega_i tau_j).
         const Eigen::MatrixXd weighted_kernel = body_irfs_[b].kernel * body_irfs_[b].width_vec.asDiagonal();
-        closed_form_cos_[b] = weighted_kernel * irf_cos_wt_;
-        closed_form_sin_[b] = weighted_kernel * irf_sin_wt_;
+        // One matrix-vector product per component. Eigen runs these on one
+        // thread; a single matrix-matrix product would be split between the
+        // OpenMP threads and round differently for each thread count.
+        const Eigen::Index n_comp = irf_cos_wt_.cols();
+        closed_form_cos_[b].resize(kDofPerBody, n_comp);
+        closed_form_sin_[b].resize(kDofPerBody, n_comp);
+        for (Eigen::Index i = 0; i < n_comp; ++i) {
+            closed_form_cos_[b].col(i).noalias() = weighted_kernel * irf_cos_wt_.col(i);
+            closed_form_sin_[b].col(i).noalias() = weighted_kernel * irf_sin_wt_.col(i);
+        }
     }
     has_closed_form_ = true;
 }
