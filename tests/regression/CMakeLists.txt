@@ -447,7 +447,7 @@ if(TARGET run_seastack AND SEASTACK_ENABLE_CHRONO)
             ENVIRONMENT "SEASTACK_RUN_DLL_DIRS=${_cc_funnel_run_path}")
     endif()
 
-    # Live wave height through --schedule (PR-5): same-height schedule is
+    # Live wave height through --schedule: same-height schedule is
     # bit-identical, halved height halves the steady response (FD and IRF),
     # NLFK reruns, /events.
     add_test(
@@ -470,7 +470,7 @@ if(TARGET run_seastack AND SEASTACK_ENABLE_CHRONO)
             ENVIRONMENT "SEASTACK_RUN_DLL_DIRS=${_cc_funnel_run_path}")
     endif()
 
-    # Live wave period and direction through --schedule (PR-5): layered paths
+    # Live wave period and direction through --schedule: layered paths
     # match the unchanged run, a turned sea has the excitation of a run started
     # there (FD, IRF), a period change reaches the new steady state, and every
     # refused case stops the run with its reason.

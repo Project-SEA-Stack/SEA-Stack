@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Live wave-height changes through run_seastack --schedule (PR-5 gate).
+Live wave-height changes through run_seastack --schedule.
 
 The wave amplitude envelope e(t) multiplies every wave component in the
 excitation (frequency domain, IRF convolution, nonlinear Froude-Krylov) and in

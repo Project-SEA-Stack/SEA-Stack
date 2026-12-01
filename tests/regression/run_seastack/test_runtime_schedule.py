@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Runtime parameter changes through run_seastack --schedule (PR-4 gate).
+Runtime parameter changes through run_seastack --schedule.
 
 Cases, copied to a temporary folder and shortened to END_TIME_S:
   - rm3/regular_waves: native TSDA PTO damper (c = 1.2e6 N*s/m);

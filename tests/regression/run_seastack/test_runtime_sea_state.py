@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """
-Live wave period and direction changes through run_seastack --schedule
-(PR-5, second slice).
+Live wave period and direction changes through run_seastack --schedule.
 
 A change samples the sea again (same seed and discretisation) and crossfades
 to it over two wave periods, keeping each component's phase at the origin.
