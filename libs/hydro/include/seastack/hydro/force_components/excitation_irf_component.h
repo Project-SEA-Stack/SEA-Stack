@@ -17,6 +17,41 @@
  * interpolated between BEM headings (see SelectKernelForHeading).
  * Seas with several directions are rejected: use the frequency-domain
  * ExcitationComponent instead.
+ *
+ * Evaluation. With trapezoid weights w_j on the lag grid tau_j and the
+ * start-up ramp r, the force in one degree of freedom is
+ *
+ *   F(t) = sum_j K(tau_j) w_j r(t - tau_j) eta(t - tau_j)            (1)
+ *
+ * For a wave made of components, eta(t) = sum_i A_i cos(phi_i - omega_i t).
+ * Putting this into (1) and summing over the lags first gives, wherever the
+ * ramp is 1,
+ *
+ *   F(t) = sum_i A_i [ C_i cos(theta_i) - S_i sin(theta_i) ],        (2)
+ *   theta_i = phi_i - omega_i t,
+ *   C_i = sum_j K(tau_j) w_j cos(omega_i tau_j),
+ *   S_i = sum_j K(tau_j) w_j sin(omega_i tau_j).
+ *
+ * C_i and S_i do not depend on time and are computed once. (2) is the same
+ * sum as (1) in a different order, not another excitation model, and costs
+ * a few operations per component instead of one per component and lag.
+ *
+ * The lags with t - tau_j < T_r are still inside the ramp. For those, (2)
+ * counts the full elevation where (1) has r times it, so their excess is
+ * subtracted:
+ *
+ *   F(t) = (2) - sum_{j: t - tau_j < T_r} K(tau_j) w_j [1 - r(t - tau_j)] eta(t - tau_j).
+ *
+ * The number of such lags falls to zero at t = T_r + (largest lag). While
+ * every lag is inside the ramp, (1) is evaluated directly.
+ *
+ * A live change of wave height multiplies eta(t - tau_j) by the envelope
+ * e(t - tau_j). Where e has one value over all the lags, the result above is
+ * multiplied by it. While the change is inside the kernel window, each lag
+ * has its own factor and (1) is evaluated directly.
+ *
+ * (1) is also evaluated directly for waves without components (eta table)
+ * and for live period or direction changes.
  *********************************************************************/
 
 #ifndef SEASTACK_HYDRO_FORCE_COMPONENTS_EXCITATION_IRF_COMPONENT_H
@@ -103,6 +138,26 @@ class ExcitationIrfComponent : public IHydroForceComponent {
 
     // Reusable buffer for eta_at_tau to avoid per-timestep allocation
     Eigen::VectorXd eta_at_tau_buffer_;
+
+    // Closed form (2) of the file comment, for component waves. Per body:
+    // closed_form_cos_[b](dof, i) = C_i and closed_form_sin_[b](dof, i) = S_i
+    // of degree of freedom `dof` [N/m], 6 x N_comp.
+    bool has_closed_form_ = false;
+    std::vector<Eigen::MatrixXd> closed_form_cos_;
+    std::vector<Eigen::MatrixXd> closed_form_sin_;
+    // Per step: A_i cos(theta_i), A_i sin(theta_i), and the elevation excess
+    // [1 - r(t - tau_j)] eta(t - tau_j) at the lags still inside the ramp.
+    Eigen::ArrayXd phase_buffer_;  // theta_i
+    Eigen::VectorXd amplitude_cos_buffer_, amplitude_sin_buffer_;
+    Eigen::VectorXd ramp_excess_buffer_;
+
+    /// Compute C_i and S_i. Requires the fast-path tables and an increasing lag grid.
+    void BuildClosedForm();
+    /// Add the excitation at `time` from the closed form, multiplied by the
+    /// wave-height factor e [-] that holds at every lag. Returns false, adding
+    /// nothing, when every lag is still inside the ramp.
+    bool ComputeClosedForm(const SystemState& state, double time, double wave_height_factor,
+                           BodyForces& inout_forces);
 
     void TryBuildFastPath();
     void ComputeFastPath(double time, Eigen::VectorXd& eta_at_tau) const;

@@ -16,6 +16,7 @@
 #include <seastack/hydro/excitation_transfer.h>
 #include <seastack/infra/logging.h>
 
+#include <algorithm>
 #include <cmath>
 #include <optional>
 #include <stdexcept>
@@ -187,6 +188,7 @@ ExcitationIrfComponent::ExcitationIrfComponent(
     eta_at_tau_buffer_.resize(max_n_steps);
 
     TryBuildFastPath();
+    BuildClosedForm();
 }
 
 void ExcitationIrfComponent::TryBuildFastPath() {
@@ -221,6 +223,79 @@ void ExcitationIrfComponent::TryBuildFastPath() {
     }
 
     has_fast_path_ = true;
+}
+
+void ExcitationIrfComponent::BuildClosedForm() {
+    has_closed_form_ = false;
+    if (!has_fast_path_) return;
+
+    // The lags inside the ramp must be the last ones of the grid.
+    const Eigen::VectorXd& tau = body_irfs_[0].time_vec;
+    for (Eigen::Index j = 1; j < tau.size(); ++j) {
+        if (!(tau[j] > tau[j - 1])) return;
+    }
+
+    for (const auto& birf : body_irfs_) {
+        if (birf.kernel.rows() != kDofPerBody || birf.kernel.cols() != tau.size()) return;
+    }
+
+    closed_form_cos_.resize(body_irfs_.size());
+    closed_form_sin_.resize(body_irfs_.size());
+    for (std::size_t b = 0; b < body_irfs_.size(); ++b) {
+        // K(dof, tau_j) w_j, then summed over the lags against cos / sin(omega_i tau_j).
+        const Eigen::MatrixXd weighted_kernel = body_irfs_[b].kernel * body_irfs_[b].width_vec.asDiagonal();
+        closed_form_cos_[b] = weighted_kernel * irf_cos_wt_;
+        closed_form_sin_[b] = weighted_kernel * irf_sin_wt_;
+    }
+    has_closed_form_ = true;
+}
+
+bool ExcitationIrfComponent::ComputeClosedForm(const SystemState& state, double time, double wave_height_factor,
+                                               BodyForces& inout_forces) {
+    const Eigen::VectorXd& tau = body_irfs_[0].time_vec;
+    const Eigen::Index n_lags = tau.size();
+
+    // Lags still inside the ramp: t - tau_j < T_r, i.e. tau_j > t - T_r.
+    // The lag grid increases, so they are the lags from `first_in_ramp` on.
+    Eigen::Index first_in_ramp = n_lags;
+    if (ramp_duration_ > 0.0) {
+        const double* begin = tau.data();
+        first_in_ramp = std::upper_bound(begin, begin + n_lags, time - ramp_duration_) - begin;
+        if (first_in_ramp == 0) {
+            return false;  // every lag is inside the ramp: the direct sum costs less
+        }
+    }
+    const Eigen::Index n_in_ramp = n_lags - first_in_ramp;
+
+    // A_i cos(theta_i) and A_i sin(theta_i), theta_i = phi_i - omega_i t.
+    phase_buffer_ = comp_phases_.array() - comp_omegas_.array() * time;
+    amplitude_cos_buffer_ = (comp_amplitudes_.array() * phase_buffer_.cos()).matrix();
+    amplitude_sin_buffer_ = (comp_amplitudes_.array() * phase_buffer_.sin()).matrix();
+
+    // Elevation excess at the lags inside the ramp: [1 - r(t - tau_j)] eta(t - tau_j).
+    if (n_in_ramp > 0) {
+        ramp_excess_buffer_.noalias() = irf_cos_wt_.bottomRows(n_in_ramp) * amplitude_cos_buffer_;
+        ramp_excess_buffer_.noalias() -= irf_sin_wt_.bottomRows(n_in_ramp) * amplitude_sin_buffer_;
+        for (Eigen::Index s = 0; s < n_in_ramp; ++s) {
+            ramp_excess_buffer_[s] *= 1.0 - RampFactor(time - tau[first_in_ramp + s]);
+        }
+    }
+
+    // Excitation in each body's heading frame, rotated to world (heading_frame.h).
+    for (int b = 0; b < num_bodies_; ++b) {
+        const auto& birf = body_irfs_[b];
+        Eigen::Matrix<double, kDofPerBody, 1> f_heading =
+            closed_form_cos_[b] * amplitude_cos_buffer_ - closed_form_sin_[b] * amplitude_sin_buffer_;
+        for (Eigen::Index s = 0; s < n_in_ramp; ++s) {
+            const Eigen::Index lag = first_in_ramp + s;
+            f_heading -= birf.kernel.col(lag) * (birf.width_vec[lag] * ramp_excess_buffer_[s]);
+        }
+        f_heading *= wave_height_factor;
+        const Eigen::Matrix3d heading_to_world = HeadingToWorld(state.bodies[b]);
+        inout_forces[b].force  += heading_to_world * f_heading.head<3>();
+        inout_forces[b].moment += heading_to_world * f_heading.tail<3>();
+    }
+    return true;
 }
 
 void ExcitationIrfComponent::ComputeFastPath(
@@ -274,6 +349,21 @@ void ExcitationIrfComponent::Compute(
     if (!waves_->GetWaveLayers().empty()) {
         ComputeLayered(state, time, inout_forces);
         return;
+    }
+
+    // Component wave: the lag sum is known in closed form (see the header)
+    // when the wave-height envelope has one value over the kernel window,
+    // i.e. at the times t - tau_j of all lags. While a change of wave height
+    // is inside the window, each lag has its own factor and the direct sum
+    // below is used.
+    if (has_closed_form_) {
+        double wave_height_factor = 1.0;
+        const double window_begin = time - birf0.time_vec[n_steps - 1];
+        const double window_end = time - birf0.time_vec[0];
+        if (waves_->GetAmplitudeEnvelope()->IsConstantOver(window_begin, window_end, wave_height_factor) &&
+            ComputeClosedForm(state, time, wave_height_factor, inout_forces)) {
+            return;
+        }
     }
 
     // Use member buffer instead of allocating every timestep
@@ -398,6 +488,8 @@ void ExcitationIrfComponent::ReleaseFinishedLayers(double time) {
 }
 
 void ExcitationIrfComponent::ComputeLayered(const SystemState& state, double time, BodyForces& inout_forces) {
+    // The component tables change from here on; the closed-form coefficients no longer match them.
+    has_closed_form_ = false;
     AddNewWaveComponents();
     ReleaseFinishedLayers(time);
     const auto& layers = waves_->GetWaveLayers();

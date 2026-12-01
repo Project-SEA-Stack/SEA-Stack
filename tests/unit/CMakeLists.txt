@@ -127,6 +127,14 @@ if(TARGET seastack_hydro_io)
         "SEASTACK_TEST_RM3_H5_FILE=\"${_seastack_test_rm3_h5}\""
         "SEASTACK_TEST_SPHERE_H5_FILE=\"${CMAKE_SOURCE_DIR}/data/demos/run_seastack/iea_sphere/assets/hydroData/sphere.h5\"")
     set_tests_properties(test_radiation_component PROPERTIES LABELS "unit;chrono-free")
+
+    # ExcitationIrfComponent (closed form and ramp correction) against a direct sum, RM3 and OSWEC data
+    build_unit_test(test_excitation_irf_closed_form)
+    target_link_libraries(test_excitation_irf_closed_form PRIVATE SEAStack::HydroIO)
+    target_compile_definitions(test_excitation_irf_closed_form PRIVATE
+        "SEASTACK_TEST_RM3_H5_FILE=\"${_seastack_test_rm3_h5}\""
+        "SEASTACK_TEST_OSWEC_H5_FILE=\"${CMAKE_SOURCE_DIR}/data/demos/run_seastack/oswec/assets/hydroData/oswec.h5\"")
+    set_tests_properties(test_excitation_irf_closed_form PROPERTIES LABELS "unit;chrono-free")
 else()
     message(STATUS "Skipping test_directional_waves (requires SEASTACK_ENABLE_HYDRO_IO)")
 endif()

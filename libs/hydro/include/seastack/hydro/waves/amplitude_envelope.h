@@ -38,6 +38,11 @@ class AmplitudeEnvelope {
     /// True once any change was made (callers may skip work while false).
     bool HasChanges() const { return !segments_.empty(); }
 
+    /// True when e has one value at every time in [begin, end]; `value`
+    /// receives it. May return false for an interval that only touches a
+    /// change at one of its ends (callers then take their general path).
+    bool IsConstantOver(double begin, double end, double& value) const;
+
     /// Ramp from the current value e(start_time) to `target` [-] over
     /// `duration` [s] (0 = step). Later segments replace any segment still in
     /// progress from start_time on. Returns the time at which e reaches target.
