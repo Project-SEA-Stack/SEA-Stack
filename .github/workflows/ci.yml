@@ -691,11 +691,14 @@ jobs:
           $config = Get-ChildItem -LiteralPath $env:CHRONO_PREFIX -Recurse -File |
             Where-Object { $_.Name -in 'ChronoConfig.cmake', 'chrono-config.cmake' } | Select-Object -First 1
           if (-not $config) { throw "no Chrono package config under $env:CHRONO_PREFIX" }
+          # CMakePrefixPath lets vcpkg's HDF5 package find its ZLIB dependency
+          # (docs/build/BUILD_WINDOWS.md, section 2).
           [ordered]@{
-            ChronoDir  = ($config.DirectoryName -replace '\\', '/')
-            PythonRoot = ($env:pythonLocation -replace '\\', '/')
-            HDF5Dir    = "$env:VCPKG_INSTALLED/share/hdf5"
-            Generator  = ''
+            ChronoDir       = ($config.DirectoryName -replace '\\', '/')
+            PythonRoot      = ($env:pythonLocation -replace '\\', '/')
+            HDF5Dir         = "$env:VCPKG_INSTALLED/share/hdf5"
+            CMakePrefixPath = $env:VCPKG_INSTALLED
+            Generator       = ''
           } | ConvertTo-Json | Set-Content -Encoding ascii build-config.json
           Get-Content build-config.json
 
