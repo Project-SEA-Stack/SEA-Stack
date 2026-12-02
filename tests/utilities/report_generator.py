@@ -550,6 +550,139 @@ def generate_pdf(
     return None
 
 
+_STATUS_RANK = {"FAIL": 0, "NO DATA": 1, "UNKNOWN": 1, "WARN": 2, "INFO": 3, "PASS": 4}
+
+
+def _is_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _format_number(value) -> str:
+    """A value or limit as it is shown in the summary tables."""
+    if not _is_number(value):
+        return "-" if value is None else str(value)
+    return "0" if value == 0 else f"{value:.3g}"
+
+
+def _table_text(text) -> str:
+    """Text that is safe inside a Markdown pipe-table cell."""
+    return str(text).replace("|", "\\|").replace("\n", " ")
+
+
+def check_limit_share(check) -> Optional[float]:
+    """Share of its upper limit that a check's value uses, or None.
+
+    Defined as value / max for a check with a positive upper limit ("max") and
+    a non-negative value, which covers the error measures (RMS, maximum, norms)
+    of the comparisons. A check with only a lower limit, or without a number,
+    has no share.
+    """
+    value, limit = check.get("value"), check.get("max")
+    if not _is_number(value) or not _is_number(limit):
+        return None
+    if value != value or limit != limit or value < 0 or limit <= 0:  # NaN, sign
+        return None
+    return value / limit
+
+
+def _format_share(share: Optional[float]) -> str:
+    if share is None:
+        return "-"
+    if share == 0:
+        return "0%"
+    return "<0.1%" if share < 0.001 else f"{100.0 * share:.1f}%"
+
+
+def _format_limit(check) -> str:
+    parts = []
+    if "max" in check:
+        parts.append(f"max {_format_number(check['max'])}")
+    if "min" in check:
+        parts.append(f"min {_format_number(check['min'])}")
+    return ", ".join(parts) if parts else "-"
+
+
+def _closest_check(checks):
+    """The check that matters most in a case: worst status first, then the largest share of its limit."""
+    def key(check):
+        share = check_limit_share(check)
+        return (_STATUS_RANK.get(check.get("status", "UNKNOWN"), 1), -(share if share is not None else -1.0))
+    return min(checks, key=key) if checks else None
+
+
+def generate_checks_summary(payloads, heading="Checks against limits"):
+    """Summarise the numeric checks of a suite from its status files.
+
+    The first table has one row per case: its status, the number of checks,
+    and the check that is closest to its limit with its value, limit and the
+    share of the limit used. Cases that are not PASS come first. The second
+    table lists every check that is outside a limit or a warning threshold.
+
+    Args:
+        payloads: status-file contents, each a dict with "test_name", "status"
+            and "checks" (as written by tests/utilities/comparison_verdict.py).
+        heading: section heading.
+
+    Returns:
+        List of markdown lines; empty when there are no payloads.
+    """
+    cases = [p for p in payloads if isinstance(p, dict)]
+    if not cases:
+        return []
+    cases.sort(key=lambda p: (_STATUS_RANK.get(p.get("status", "UNKNOWN"), 1), str(p.get("test_name", ""))))
+
+    content = [f"## {heading}", ""]
+    content.append(
+        "Each case is judged by one or more checks of a measured value against a limit. "
+        "The table shows, for each case, the check that is closest to its limit.")
+    content.append("")
+    # The number of dashes sets the relative column widths in the PDF.
+    content.append("| Case | Status | Checks | Closest to its limit | Value | Limit | Share of limit |")
+    content.append("|--------------------------|------|-----|--------------------------|--------|----------|-------|")
+
+    flagged = []
+    n_checks = 0
+    for payload in cases:
+        name = _table_text(payload.get("test_name", "(unnamed)"))
+        status = payload.get("status", "UNKNOWN")
+        checks = [c for c in payload.get("checks") or [] if isinstance(c, dict)]
+        n_checks += len(checks)
+        closest = _closest_check(checks)
+        if closest is None:
+            content.append(f"| {name} | {status} | 0 | - | - | - | - |")
+        else:
+            content.append(
+                f"| {name} | {status} | {len(checks)} | {_table_text(closest.get('name', '-'))} | "
+                f"{_format_number(closest.get('value'))} | {_format_limit(closest)} | "
+                f"{_format_share(check_limit_share(closest))} |")
+        flagged += [(name, c) for c in checks if c.get("status") != "PASS"]
+    content.append("")
+
+    if flagged:
+        content.append("Checks outside a limit or a warning threshold:")
+        content.append("")
+        content.append("| Case | Check | Value | Limit | Warning threshold | Status |")
+        content.append("|----------------------|--------------------------|--------|----------|----------|------|")
+        for name, check in flagged:
+            warn = ", ".join(f"{key[5:]} {_format_number(check[key])}" for key in ("warn_max", "warn_min") if key in check)
+            content.append(
+                f"| {name} | {_table_text(check.get('name', '-'))} | {_format_number(check.get('value'))} | "
+                f"{_format_limit(check)} | {warn or '-'} | {check.get('status', 'UNKNOWN')} |")
+        content.append("")
+    else:
+        content.append(
+            f"All {n_checks} checks in {len(cases)} cases are within their limits and warning thresholds.")
+        content.append("")
+
+    notes = [(p.get("test_name", "(unnamed)"), p.get("status", "UNKNOWN"), p.get("note"))
+             for p in cases if p.get("status") != "PASS" and p.get("note")]
+    for name, status, note in notes:
+        content.append(f"- **{_table_text(name)}** ({status}): {note}")
+    if notes:
+        content.append("")
+    return content
+
+
 def aggregate_status(status_data):
     """Compute overall status from a list of status records.
     

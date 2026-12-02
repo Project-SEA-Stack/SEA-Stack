@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "utilitie
 from report_generator import (
     display_name,
     find_status_files,
+    generate_checks_summary,
     find_plot_files as shared_find_plot_files,
     generate_report_header,
     embed_plot_image,
@@ -214,6 +215,10 @@ def generate_report(build_dir, output_dir, config=None, html_styling=False):
         content.append(f"- **Cases included:** {len(ver_status)}")
     content.append(f"- **Outcome:** {outcome_line}")
     content.append("")
+
+    # Measured values against their limits, from the status files of the cases.
+    content.extend(generate_checks_summary(
+        [dict(payload, test_name=name) for name, payload in ver_status.items()]))
 
     ver_plot_groups = {g: ps for g, ps in plots.items() if g in reported}
 

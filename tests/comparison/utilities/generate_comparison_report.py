@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "utilitie
 from report_generator import (
     display_name,
     embed_plot_image,
+    generate_checks_summary,
     generate_pdf as shared_generate_pdf,
     generate_report_header,
     results_tests_search_bases,
@@ -121,6 +122,7 @@ def find_comparison_tests(build_dir, config=None):
                     "metrics": status_data.get("metrics", {}) if status_data else {},
                     "note": status_data.get("note") if status_data else None,
                     "comparisons": status_data.get("comparisons") if status_data else None,
+                    "checks": status_data.get("checks", []) if status_data else [],
                     "plots": plots,
                     "test_dir": test_dir,
                 }
@@ -219,6 +221,11 @@ def generate_report(build_dir, output_dir, html_styling=False, config=None):
     content.append(f"- **Cases included:** {total_tests}")
     content.append(f"- **Outcome:** {outcome_line}")
     content.append("")
+
+    # Measured values against their limits, from the status files of the cases.
+    content.extend(generate_checks_summary([
+        {"test_name": f"{model}/{name}", "status": data["status"], "checks": data["checks"], "note": data["note"]}
+        for model in sorted(tests) for name, data in sorted(tests[model].items())]))
 
     if tests:
         for model in sorted(tests.keys()):

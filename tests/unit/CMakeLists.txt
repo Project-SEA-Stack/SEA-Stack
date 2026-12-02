@@ -417,6 +417,10 @@ if(Python3_FOUND)
         COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/python/test_sampled_history.py")
     set_tests_properties(test_sampled_history PROPERTIES LABELS "unit;chrono-free")
     seastack_python_interpreter_dll_path(test_sampled_history)
+    # Summary of checks against limits in the test reports (standard library only).
+    add_test(NAME test_report_summary
+        COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/python/test_report_summary.py")
+    set_tests_properties(test_report_summary PROPERTIES LABELS "unit;chrono-free")
     add_test(
         NAME test_demo_features_python
         COMMAND ${Python3_EXECUTABLE}
