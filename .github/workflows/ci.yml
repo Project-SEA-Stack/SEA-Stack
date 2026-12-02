@@ -706,10 +706,12 @@ jobs:
         id: build
         run: .\scripts\windows\build.ps1 -MoorDyn -External -Demos -Verbose
 
-      # The test programs load the HDF5 DLLs and their dependencies from the
-      # output folder. build.ps1 copies hdf5*, szip* and zlib*; copy any other
-      # vcpkg runtime DLL as well, and record what was staged in the artifact.
-      - name: Stage the vcpkg runtime DLLs
+      # The test programs load the vcpkg DLLs from the output folder, where
+      # build.ps1 copies them. Fail with a clear message if a DLL staged from
+      # vcpkg imports another vcpkg DLL that was not staged (for example after
+      # vcpkg renames a library), instead of letting every test stop with
+      # 0xc0000135. The listing is uploaded with the test results.
+      - name: Check the staged vcpkg DLLs
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
         run: |
           $bin = 'build\bin\Release'
@@ -717,24 +719,26 @@ jobs:
           New-Item -ItemType Directory -Force -Path 'build\test-results' | Out-Null
           $report = 'build\test-results\staged-dlls.txt'
           $staged = @(Get-ChildItem $bin -Filter *.dll | ForEach-Object { $_.Name })
+          $vcpkgDlls = @(Get-ChildItem $vcpkgBin -Filter *.dll | ForEach-Object { $_.Name })
           "DLLs in $bin after build.ps1:" | Out-File $report -Encoding utf8
           $staged | Sort-Object | Out-File $report -Encoding utf8 -Append
           "DLLs in ${vcpkgBin}:" | Out-File $report -Encoding utf8 -Append
-          Get-ChildItem $vcpkgBin -Filter *.dll | ForEach-Object { $_.Name } | Sort-Object | Out-File $report -Encoding utf8 -Append
-          "Copied from vcpkg because build.ps1 did not stage them:" | Out-File $report -Encoding utf8 -Append
-          Get-ChildItem $vcpkgBin -Filter *.dll | Where-Object { $_.Name -notin $staged } | ForEach-Object {
-            Copy-Item -LiteralPath $_.FullName -Destination $bin
-            $_.Name
-          } | Out-File $report -Encoding utf8 -Append
-          if (Get-Command dumpbin -ErrorAction SilentlyContinue) {
-            foreach ($dll in 'hdf5.dll', 'szip.dll') {
-              "Imports of ${dll}:" | Out-File $report -Encoding utf8 -Append
-              dumpbin /nologo /dependents (Join-Path $vcpkgBin $dll) |
-                Where-Object { $_ -match '\.dll' -and $_ -notmatch 'api-ms|Dump of' } |
-                ForEach-Object { $_.Trim() } | Out-File $report -Encoding utf8 -Append
+          $vcpkgDlls | Sort-Object | Out-File $report -Encoding utf8 -Append
+          $missing = @()
+          foreach ($dll in ($staged | Where-Object { $_ -in $vcpkgDlls })) {
+            $imports = @(dumpbin /nologo /dependents (Join-Path $bin $dll) |
+              Where-Object { $_ -match '^\s+\S+\.dll\s*$' } | ForEach-Object { $_.Trim() })
+            "Imports of ${dll}: $($imports -join ', ')" | Out-File $report -Encoding utf8 -Append
+            foreach ($import in $imports) {
+              if ($import -in $vcpkgDlls -and $import -notin $staged) { $missing += "$dll imports $import" }
             }
           }
           Get-Content $report
+          if ($missing) {
+            $missing | ForEach-Object { "::error::vcpkg DLL not staged next to the tests: $_" }
+            exit 1
+          }
+          "[OK] every vcpkg DLL imported by a staged vcpkg DLL is staged"
 
       - name: Run the unit tests
         run: .\scripts\windows\run_unit_tests.ps1 -j $env:CTEST_JOBS -Junit test-results/unit.xml
