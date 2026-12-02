@@ -838,12 +838,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
                 endif()
             endif()
         endforeach()
-        # vcpkg-style HDF5: zlib1.dll / szip.dll sit next to hdf5.dll but are not
+        # vcpkg-style HDF5: the zlib and szip DLLs sit next to hdf5.dll but are not
         # separate imported targets; install them so staged installs and CPack run.
+        # vcpkg's zlib DLL is zlib1.dll in older releases and libz.dll in newer ones;
+        # only the files that exist are installed.
         get_target_property(_hdf5_main_dll hdf5::hdf5-shared IMPORTED_LOCATION_RELEASE)
         if(_hdf5_main_dll AND EXISTS "${_hdf5_main_dll}")
             get_filename_component(_hdf5_peer_dir "${_hdf5_main_dll}" DIRECTORY)
-            foreach(_hdf5_peer_dll IN ITEMS zlib1.dll szip.dll)
+            foreach(_hdf5_peer_dll IN ITEMS zlib1.dll libz.dll szip.dll)
                 set(_hdf5_peer "${_hdf5_peer_dir}/${_hdf5_peer_dll}")
                 if(EXISTS "${_hdf5_peer}")
                     install(FILES "${_hdf5_peer}" DESTINATION bin COMPONENT runtime)
