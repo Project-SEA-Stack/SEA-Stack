@@ -706,6 +706,36 @@ jobs:
         id: build
         run: .\scripts\windows\build.ps1 -MoorDyn -External -Demos -Verbose
 
+      # The test programs load the HDF5 DLLs and their dependencies from the
+      # output folder. build.ps1 copies hdf5*, szip* and zlib*; copy any other
+      # vcpkg runtime DLL as well, and record what was staged in the artifact.
+      - name: Stage the vcpkg runtime DLLs
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        run: |
+          $bin = 'build\bin\Release'
+          $vcpkgBin = "$($env:VCPKG_INSTALLED -replace '/', '\')\bin"
+          New-Item -ItemType Directory -Force -Path 'build\test-results' | Out-Null
+          $report = 'build\test-results\staged-dlls.txt'
+          $staged = @(Get-ChildItem $bin -Filter *.dll | ForEach-Object { $_.Name })
+          "DLLs in $bin after build.ps1:" | Out-File $report -Encoding utf8
+          $staged | Sort-Object | Out-File $report -Encoding utf8 -Append
+          "DLLs in ${vcpkgBin}:" | Out-File $report -Encoding utf8 -Append
+          Get-ChildItem $vcpkgBin -Filter *.dll | ForEach-Object { $_.Name } | Sort-Object | Out-File $report -Encoding utf8 -Append
+          "Copied from vcpkg because build.ps1 did not stage them:" | Out-File $report -Encoding utf8 -Append
+          Get-ChildItem $vcpkgBin -Filter *.dll | Where-Object { $_.Name -notin $staged } | ForEach-Object {
+            Copy-Item -LiteralPath $_.FullName -Destination $bin
+            $_.Name
+          } | Out-File $report -Encoding utf8 -Append
+          if (Get-Command dumpbin -ErrorAction SilentlyContinue) {
+            foreach ($dll in 'hdf5.dll', 'szip.dll') {
+              "Imports of ${dll}:" | Out-File $report -Encoding utf8 -Append
+              dumpbin /nologo /dependents (Join-Path $vcpkgBin $dll) |
+                Where-Object { $_ -match '\.dll' -and $_ -notmatch 'api-ms|Dump of' } |
+                ForEach-Object { $_.Trim() } | Out-File $report -Encoding utf8 -Append
+            }
+          }
+          Get-Content $report
+
       - name: Run the unit tests
         run: .\scripts\windows\run_unit_tests.ps1 -j $env:CTEST_JOBS -Junit test-results/unit.xml
 
