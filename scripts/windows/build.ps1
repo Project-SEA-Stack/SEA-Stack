@@ -1003,8 +1003,10 @@ Write-SeaStackStep "Verifying outputs"
 
 $binDir = Join-Path $buildDir "bin\$BuildType"
 if (Test-Path -LiteralPath $binDir) {
-    $exes = Get-ChildItem -Path $binDir -Filter "*.exe" -ErrorAction SilentlyContinue
-    $dlls = Get-ChildItem -Path $binDir -Filter "*.dll" -ErrorAction SilentlyContinue
+    # @(...) keeps .Count valid under strict mode when there are no (or one) matches,
+    # e.g. no DLLs after a clean Chrono-free build.
+    $exes = @(Get-ChildItem -Path $binDir -Filter "*.exe" -ErrorAction SilentlyContinue)
+    $dlls = @(Get-ChildItem -Path $binDir -Filter "*.dll" -ErrorAction SilentlyContinue)
 
     Write-Detail ('Output: ' + $binDir)
     Write-Detail "Executables: $($exes.Count)  DLLs: $($dlls.Count)"
