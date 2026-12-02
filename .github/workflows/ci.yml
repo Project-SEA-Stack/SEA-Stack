@@ -35,7 +35,7 @@ concurrency:
 env:
   # Thread counts are fixed so that results and timings are comparable between
   # runs: 2 concurrent tests, each with 2 OpenMP threads. The standard Linux
-  # runners have 4 virtual CPUs and the macOS runners 3.
+  # and Windows runners have 4 virtual CPUs and the macOS runners 3.
   OMP_NUM_THREADS: '2'
   OPENBLAS_NUM_THREADS: '1'
   CTEST_JOBS: '2'
@@ -427,6 +427,349 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: chrono-${{ matrix.id }}-reports
+          path: |
+            build/bin/Release/results/tests/*/report/
+            build/bin/Release/results/tests/**/plots/
+          if-no-files-found: warn
+          retention-days: 30
+
+  # The Windows jobs use the PowerShell entry points under scripts/windows.
+  # Eigen and HDF5 come from the vcpkg checkout on the runner image.
+  chrono-free-windows:
+    name: Chrono-free build and tests (Windows)
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      # Exports the Visual Studio x64 compiler environment (vcvars64.bat) to the
+      # following steps, so that CMake can use Ninja with cl.
+      - name: Set up the MSVC environment
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $vcvars = Join-Path $vsPath 'VC\Auxiliary\Build\vcvars64.bat'
+          if (-not (Test-Path -LiteralPath $vcvars)) { throw "vcvars64.bat not found: $vcvars" }
+          $before = @{}
+          Get-ChildItem Env: | ForEach-Object { $before[$_.Name] = $_.Value }
+          cmd /c "`"$vcvars`" >nul 2>&1 && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$' -and $before[$Matches[1]] -ne $Matches[2]) {
+              "$($Matches[1])=$($Matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            }
+          }
+
+      - name: Locate vcpkg
+        id: vcpkg
+        run: |
+          $root = $env:VCPKG_INSTALLATION_ROOT
+          $commit = git -c safe.directory=* -C $root rev-parse --short=12 HEAD
+          if ($LASTEXITCODE -ne 0) { throw "cannot read the vcpkg commit in $root" }
+          $archives = Join-Path $HOME 'seastack-deps\vcpkg-archives'
+          New-Item -ItemType Directory -Force -Path $archives | Out-Null
+          "commit=$commit" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "archives=$archives" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "VCPKG_DEFAULT_BINARY_CACHE=$archives" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "VCPKG_INSTALLED=$(($root -replace '\\', '/'))/installed/x64-windows" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Restore the vcpkg binary cache
+        id: vcpkg-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.vcpkg.outputs.archives }}
+          key: vcpkg-windows-2022-${{ steps.vcpkg.outputs.commit }}-eigen3-hdf5
+
+      - name: Install Eigen and HDF5
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install eigen3:x64-windows "hdf5[cpp,hl,szip,zlib]:x64-windows"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" list
+
+      - name: Save the vcpkg binary cache
+        if: ${{ steps.vcpkg-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.vcpkg.outputs.archives }}
+          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
+
+      - name: Install Python packages
+        run: python -m pip install --requirement tests/regression/run_seastack/requirements.txt
+
+      - name: Record the environment
+        run: |
+          "Runner: $env:RUNNER_OS $env:RUNNER_ARCH, image $env:ImageOS $env:ImageVersion"
+          "CPUs: $([Environment]::ProcessorCount)"
+          (Get-CimInstance Win32_Processor).Name
+          "Memory: {0:N0} GB" -f ((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, @{n='Used (GB)';e={[int]($_.Used/1GB)}}, @{n='Free (GB)';e={[int]($_.Free/1GB)}}
+          cmake --version | Select-Object -First 1
+          "ninja $(ninja --version)"
+          "MSVC tools $env:VCToolsVersion"
+          python --version
+          python -m pip list --format=freeze | Select-String -Pattern '^(numpy|h5py|pyyaml|matplotlib)==' | ForEach-Object { $_.Line }
+          "OMP_NUM_THREADS=$env:OMP_NUM_THREADS CTEST_JOBS=$env:CTEST_JOBS"
+
+      # CMakePrefixPath lets the Chrono-free configure find Eigen in vcpkg. The
+      # HDF5 DLLs are not copied next to the tests in a Chrono-free build, so
+      # their folder goes on PATH (docs/build/BUILD_WINDOWS.md, Troubleshooting).
+      - name: Write build-config.json and add the HDF5 DLLs to PATH
+        run: |
+          "$($env:VCPKG_INSTALLED -replace '/', '\')\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          [ordered]@{
+            ChronoDir       = ''
+            PythonRoot      = ($env:pythonLocation -replace '\\', '/')
+            HDF5Dir         = "$env:VCPKG_INSTALLED/share/hdf5"
+            CMakePrefixPath = $env:VCPKG_INSTALLED
+            Generator       = ''
+          } | ConvertTo-Json | Set-Content -Encoding ascii build-config.json
+          Get-Content build-config.json
+
+      - name: Build
+        id: build
+        run: .\scripts\windows\build.ps1 -NoChrono -External -Verbose
+
+      - name: Run the chrono-free tests
+        id: ctest
+        run: .\scripts\windows\run_chrono_free_tests.ps1 -j $env:CTEST_JOBS -Junit test-results/chrono-free.xml
+
+      # CTest exits with 0 when a test is skipped. Fail unless every test ran.
+      - name: Check that every test ran and passed
+        if: ${{ !cancelled() && steps.ctest.conclusion != 'skipped' }}
+        run: python scripts/ci/check_ctest_junit.py build/test-results/chrono-free.xml --summary $env:GITHUB_STEP_SUMMARY
+
+      - name: Downstream-consumer check
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        run: .\scripts\windows\run_consumer_check.ps1 -WorkDir (Join-Path $env:RUNNER_TEMP 'consumer-check')
+
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chrono-free-windows-results
+          path: |
+            build/test-results/
+            build/Testing/Temporary/LastTest.log
+            build/build-diagnostics.log
+          if-no-files-found: warn
+          retention-days: 14
+
+  chrono-windows:
+    name: Chrono build and tests (Windows)
+    runs-on: windows-2022
+    timeout-minutes: 240
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      # Exports the Visual Studio x64 compiler environment (vcvars64.bat) to the
+      # following steps, so that CMake can use Ninja with cl.
+      - name: Set up the MSVC environment
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $vcvars = Join-Path $vsPath 'VC\Auxiliary\Build\vcvars64.bat'
+          if (-not (Test-Path -LiteralPath $vcvars)) { throw "vcvars64.bat not found: $vcvars" }
+          $before = @{}
+          Get-ChildItem Env: | ForEach-Object { $before[$_.Name] = $_.Value }
+          cmd /c "`"$vcvars`" >nul 2>&1 && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$' -and $before[$Matches[1]] -ne $Matches[2]) {
+              "$($Matches[1])=$($Matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            }
+          }
+
+      - name: Locate vcpkg and the Chrono installation
+        id: deps
+        run: |
+          $root = $env:VCPKG_INSTALLATION_ROOT
+          $commit = git -c safe.directory=* -C $root rev-parse --short=12 HEAD
+          if ($LASTEXITCODE -ne 0) { throw "cannot read the vcpkg commit in $root" }
+          $archives = Join-Path $HOME 'seastack-deps\vcpkg-archives'
+          New-Item -ItemType Directory -Force -Path $archives | Out-Null
+          "commit=$commit" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "archives=$archives" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "chrono=$(Join-Path $HOME 'seastack-deps\chrono-10.0.0')" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "msvc=$env:VCToolsVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "VCPKG_DEFAULT_BINARY_CACHE=$archives" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "VCPKG_INSTALLED=$(($root -replace '\\', '/'))/installed/x64-windows" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Restore the vcpkg binary cache
+        id: vcpkg-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.deps.outputs.archives }}
+          key: vcpkg-windows-2022-${{ steps.deps.outputs.commit }}-eigen3-hdf5
+
+      - name: Install Eigen and HDF5
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install eigen3:x64-windows "hdf5[cpp,hl,szip,zlib]:x64-windows"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" list
+
+      - name: Save the vcpkg binary cache
+        if: ${{ steps.vcpkg-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.deps.outputs.archives }}
+          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
+
+      # pytest runs tests/unit/python/test_demo_features.py, which is skipped without it.
+      - name: Install Python packages
+        run: |
+          python -m pip install --requirement tests/regression/run_seastack/requirements.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install pytest
+
+      - name: Record the environment
+        run: |
+          "Runner: $env:RUNNER_OS $env:RUNNER_ARCH, image $env:ImageOS $env:ImageVersion"
+          "CPUs: $([Environment]::ProcessorCount)"
+          (Get-CimInstance Win32_Processor).Name
+          "Memory: {0:N0} GB" -f ((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, @{n='Used (GB)';e={[int]($_.Used/1GB)}}, @{n='Free (GB)';e={[int]($_.Free/1GB)}}
+          cmake --version | Select-Object -First 1
+          "ninja $(ninja --version)"
+          "MSVC tools $env:VCToolsVersion"
+          python --version
+          python -m pip list --format=freeze | Select-String -Pattern '^(numpy|h5py|pyyaml|matplotlib|pytest)==' | ForEach-Object { $_.Line }
+          "OMP_NUM_THREADS=$env:OMP_NUM_THREADS CTEST_JOBS=$env:CTEST_JOBS FULL_SUITES=$env:FULL_SUITES"
+          git log -1 --format='Source: %H %s'
+
+      # Chrono is built by scripts/windows/build_chrono.ps1 and reused until that
+      # script, the HDF5 shim, the compiler or the vcpkg checkout changes.
+      - name: Restore the Chrono installation
+        id: chrono-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.deps.outputs.chrono }}
+          key: chrono-10.0.0-windows-2022-msvc${{ steps.deps.outputs.msvc }}-vcpkg${{ steps.deps.outputs.commit }}-${{ hashFiles('scripts/windows/build_chrono.ps1', 'cmake/ChronoHdf5ToolsShim.cmake') }}
+
+      - name: Build Chrono
+        if: ${{ steps.chrono-cache.outputs.cache-hit != 'true' }}
+        env:
+          CHRONO_PREFIX: ${{ steps.deps.outputs.chrono }}
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP 'chrono-work'
+          .\scripts\windows\build_chrono.ps1 -Prefix $env:CHRONO_PREFIX -WorkDir $work -VcpkgRoot $env:VCPKG_INSTALLATION_ROOT
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item -Recurse -Force $work
+
+      # Saved here, not at the end of the job, so that a test failure does not
+      # discard the Chrono build.
+      - name: Save the Chrono installation
+        if: ${{ steps.chrono-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.deps.outputs.chrono }}
+          key: ${{ steps.chrono-cache.outputs.cache-primary-key }}
+
+      - name: Write build-config.json
+        env:
+          CHRONO_PREFIX: ${{ steps.deps.outputs.chrono }}
+        run: |
+          $config = Get-ChildItem -LiteralPath $env:CHRONO_PREFIX -Recurse -File |
+            Where-Object { $_.Name -in 'ChronoConfig.cmake', 'chrono-config.cmake' } | Select-Object -First 1
+          if (-not $config) { throw "no Chrono package config under $env:CHRONO_PREFIX" }
+          [ordered]@{
+            ChronoDir  = ($config.DirectoryName -replace '\\', '/')
+            PythonRoot = ($env:pythonLocation -replace '\\', '/')
+            HDF5Dir    = "$env:VCPKG_INSTALLED/share/hdf5"
+            Generator  = ''
+          } | ConvertTo-Json | Set-Content -Encoding ascii build-config.json
+          Get-Content build-config.json
+
+      - name: Build
+        id: build
+        run: .\scripts\windows\build.ps1 -MoorDyn -External -Demos -Verbose
+
+      - name: Run the unit tests
+        run: .\scripts\windows\run_unit_tests.ps1 -j $env:CTEST_JOBS -Junit test-results/unit.xml
+
+      - name: Run the regression tests
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        run: .\scripts\windows\run_regression_tests.ps1 -j $env:CTEST_JOBS -NoPdf -Junit test-results/regression.xml
+
+      - name: Run the external-module tests
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        run: >
+          ctest --test-dir build -C Release -L '^external$' --no-tests=error
+          --output-on-failure -j $env:CTEST_JOBS
+          --output-junit test-results/external.xml
+
+      # ---- Full suites (see FULL_SUITES above); Markdown reports only ----
+      - name: Run the verification tests
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && env.FULL_SUITES == 'true' }}
+        run: .\scripts\windows\run_verification_tests.ps1 -j $env:CTEST_JOBS -NoPdf -Junit test-results/verification.xml
+
+      - name: Run the comparison tests
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && env.FULL_SUITES == 'true' }}
+        run: .\scripts\windows\run_comparison_tests.ps1 -j $env:CTEST_JOBS -NoPdf -Junit test-results/comparison.xml
+
+      # Runs last of the CTest suites, so the regression report describes the long run.
+      - name: Run the long regression tests
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && env.FULL_SUITES == 'true' }}
+        run: .\scripts\windows\run_regression_tests.ps1 -Long -j $env:CTEST_JOBS -NoPdf -Junit test-results/regression-long.xml
+
+      - name: Run the demo cases against their baselines
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && env.FULL_SUITES == 'true' }}
+        run: >
+          python tests/regression/run_seastack/run_tests.py --all --quiet
+          --exe build/bin/Release/run_seastack.exe
+
+      # Wall-clock timings on shared runners are for information only, so this
+      # step does not fail the job.
+      - name: Run the benchmarks
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && env.FULL_SUITES == 'true' }}
+        continue-on-error: true
+        run: .\scripts\windows\run_benchmarks.ps1
+
+      # CTest exits with 0 when a test is skipped. Fail unless every test ran.
+      - name: Check that every test ran and passed
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        run: |
+          $suites = @('unit', 'regression', 'external')
+          if ($env:FULL_SUITES -eq 'true') { $suites += 'verification', 'comparison', 'regression-long' }
+          $status = 0
+          foreach ($suite in $suites) {
+            python scripts/ci/check_ctest_junit.py "build/test-results/$suite.xml" --summary $env:GITHUB_STEP_SUMMARY
+            if ($LASTEXITCODE -ne 0) { $status = 1 }
+          }
+          exit $status
+
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chrono-windows-results
+          path: |
+            build/test-results/
+            build/Testing/Temporary/LastTest.log
+            build/build-diagnostics.log
+          if-no-files-found: warn
+          retention-days: 14
+
+      # Markdown reports with the figures they refer to.
+      - name: Upload test reports
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chrono-windows-reports
           path: |
             build/bin/Release/results/tests/*/report/
             build/bin/Release/results/tests/**/plots/
