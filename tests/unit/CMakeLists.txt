@@ -370,8 +370,10 @@ if(TARGET seastack_external)
                     --exe $<TARGET_FILE:run_seastack>
             )
             # Four ~600 s irregular-wave Chrono runs (3 demos + native twin).
+            # Same time limit as the regression suite: the 300 s limit of the
+            # unit tests is too short for these runs on a slow machine.
             set_tests_properties(test_external_pto_rm3_regression PROPERTIES
-                LABELS "external;chrono" COST 120 SKIP_RETURN_CODE 77)
+                LABELS "external;chrono" COST 120 SKIP_RETURN_CODE 77 TIMEOUT 1800)
             # On Windows, run_seastack needs Chrono/HDF5/VSG DLLs (VSG is loaded
             # even with --nogui) plus a `python` interpreter (the demos spawn
             # `python <module>.py`). We pass these directories to the test script
