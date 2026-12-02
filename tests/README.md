@@ -29,15 +29,16 @@ Verification compares against **external or multi-code** reference data under `d
 
 Unit tests exercise libraries with assertions. **Chrono-free** tests omit Chrono DLLs; useful when you only need the non-Chrono stack.
 
-| Track / suite | Purpose | Typical CI | CTest label(s) |
-|---------------|---------|------------|----------------|
-| Unit | Library checks | Every commit | `unit` |
-| Chrono-free | No Chrono | Every commit | `chrono-free` |
-| Core regression | vs `ss_ref_*.txt` | Every commit (fast) | `regression` |
-| Consistency | Internal self-validation | Every commit | `regression;consistency` |
-| Verification | Cross-code / multi-code | Nightly / on-demand | `verification` |
-| Comparison | Method vs method (internal) | On-demand | `comparison` |
-| Benchmark | Performance timing | On-demand | `benchmark` |
+| Track / suite | Purpose | Continuous integration | CTest label(s) |
+|---------------|---------|------------------------|----------------|
+| Unit | Library checks | Every pull request | `unit` |
+| Chrono-free | No Chrono | Every pull request | `chrono-free` |
+| Core regression | vs `ss_ref_*.txt` | Every pull request | `regression` |
+| Consistency | Internal self-validation | Every pull request | `regression;consistency` |
+| External modules | External PTO and controller runs | Every pull request | `external` |
+| Verification | Cross-code / multi-code | Nightly / on request | `verification` |
+| Comparison | Method vs method (internal) | Nightly / on request | `comparison` |
+| Benchmark | Performance timing | Nightly / on request (for information) | `benchmark` |
 
 ## Run the main test suites
 
@@ -55,6 +56,23 @@ Unit tests exercise libraries with assertions. **Chrono-free** tests omit Chrono
 **Unix** — `./scripts/unix/ctest_suite.sh <suite>` as above.
 
 Verbose ctest output, `-BuildType`/Release notes, and **raw `ctest` vs PowerShell** behavior for verification/comparison reports: [TEST_SUITES_REFERENCE.md](TEST_SUITES_REFERENCE.md).
+
+## Continuous integration
+
+GitHub Actions builds and tests SEA-Stack on Linux, macOS and Windows ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)). Each platform has two jobs, which call the scripts in the tables above:
+
+| Job | Build | Tests |
+|-----|-------|-------|
+| Chrono-free | `--no-chrono --external` / `-NoChrono -External` | `chrono-free` label and the downstream-consumer check |
+| Chrono | Headless Chrono 10.0.0 built by `scripts/unix/build_chrono.sh` or `scripts/windows/build_chrono.ps1`, with MoorDyn, external modules and demos; no VSG | `unit`, `regression` and `external` labels |
+
+The Chrono job also runs the **full suites** (verification, comparison, long regression, the demo cases through `run_tests.py --all`, and the benchmarks) every night on `dev`, on a manual run of the workflow, and on a pull request that carries the label `full-tests`.
+
+- **Threads:** two tests run at a time, each with `OMP_NUM_THREADS=2`.
+- **Skipped tests fail the run.** CTest exits with 0 when a test returns its skip code, for example when a Python package is missing; `scripts/ci/check_ctest_junit.py` reads the JUnit report of each suite and fails unless every test ran and passed. The suite scripts write that report with `--junit FILE` (Unix) or `-Junit FILE` (Windows).
+- **Benchmarks do not fail the run.** Timings on shared runners are for information only.
+- **Results:** each job uploads its JUnit reports and logs, and the Chrono job its Markdown reports with figures. The full suites on Linux also write the reports as PDF.
+- **Not covered:** the VSG GUI build and the release packages.
 
 ## Test-only environment variables
 

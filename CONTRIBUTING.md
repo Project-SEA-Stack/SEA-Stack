@@ -139,6 +139,20 @@ See [tests/README.md](tests/README.md) for suite overview and how to run tests.
 For per-case tables and CI-style `ctest` usage, see
 [tests/TEST_SUITES_REFERENCE.md](tests/TEST_SUITES_REFERENCE.md).
 
+### Continuous integration
+
+Every pull request is built and tested on Linux, macOS and Windows by GitHub
+Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)). The jobs run
+the same build and test scripts as a local build, so a failure can be
+reproduced with the commands shown in the job log. What runs, and when, is
+described in [tests/README.md](tests/README.md#continuous-integration).
+
+- A run fails if a test fails **or is skipped**.
+- Add the label **`full-tests`** to a pull request to also run the
+  verification, comparison and long regression suites before merging.
+- If a test fails on one platform only, report it in the pull request. Do not
+  regenerate reference data or widen a tolerance to make the run pass.
+
 
 ## License
 
