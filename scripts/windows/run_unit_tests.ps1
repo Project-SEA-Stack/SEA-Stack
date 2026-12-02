@@ -16,6 +16,7 @@ param(
     [ValidateSet("Release", "Debug", "RelWithDebInfo", "MinSizeRel")]
     [string]$BuildType  = "Release",
     [int]$j             = 0,
+    [string]$Junit      = "",
     [switch]$Quiet,
     [switch]$Verbose,
     [switch]$Help
@@ -36,6 +37,7 @@ if ($Help) {
     Write-Host "  -BuildDir <dir>    Build directory (default: build)"
     Write-Host "  -BuildType <type>  Release|Debug|RelWithDebInfo|MinSizeRel (default: Release)"
     Write-Host "  -j <count>         Parallel workers (0 = all processors)"
+    Write-Host "  -Junit <file>      Also write a JUnit XML report (ctest --output-junit); a relative path is taken from the build directory"
     Write-Host "  -Quiet             Minimal ctest output (-Q)"
     Write-Host "  -Verbose           Extra ctest detail (-V)"
     Write-Host "  (default)          Live ctest lines; parallel 'Start N:' lines are hidden"
@@ -71,6 +73,9 @@ $ctestArgs = @(
     "-j", $workers,
     "--output-on-failure"
 )
+if ($Junit) {
+    $ctestArgs += @("--output-junit", $Junit)
+}
 
 Push-Location $repoRoot
 try {

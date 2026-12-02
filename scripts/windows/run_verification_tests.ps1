@@ -24,6 +24,7 @@ param(
     [ValidateSet("Release", "Debug", "RelWithDebInfo", "MinSizeRel")]
     [string]$BuildType  = "Release",
     [int]$j             = 0,
+    [string]$Junit      = "",
     [switch]$NoPdf,
     [switch]$Quiet,
     [switch]$Verbose,
@@ -47,6 +48,7 @@ if ($Help) {
     Write-Host "  -BuildDir <dir>    Build directory (default: build)"
     Write-Host "  -BuildType <type>  Release|Debug|RelWithDebInfo|MinSizeRel (default: Release)"
     Write-Host "  -j <count>         Parallel workers (0 = all processors)"
+    Write-Host "  -Junit <file>      Also write a JUnit XML report (ctest --output-junit); a relative path is taken from the build directory"
     Write-Host "  -NoPdf             Do not pass --pdf (default: --pdf if pandoc is on PATH)"
     Write-Host "  -Quiet             Minimal ctest output (-Q)"
     Write-Host "  -Verbose           Extra ctest detail (-V) and full Python report output"
@@ -85,6 +87,9 @@ $ctestArgs = @(
     "-j", $workers,
     "--output-on-failure"
 )
+if ($Junit) {
+    $ctestArgs += @("--output-junit", $Junit)
+}
 
 Write-Step "Running verification tests ($workers workers; report via Python after ctest)"
 
