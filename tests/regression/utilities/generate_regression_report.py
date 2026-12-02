@@ -22,6 +22,7 @@ from collections import defaultdict
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "utilities"))
 from report_generator import (
     find_status_files,
+    generate_checks_summary,
     find_plot_files as shared_find_plot_files,
     generate_report_header,
     embed_plot_image,
@@ -436,7 +437,11 @@ def generate_markdown_report(
     if html_styling:
         content.append('</div>')
     content.append("")
-    
+
+    # Measured values against their limits, from the status files of the cases.
+    content.extend(generate_checks_summary(
+        list(_read_status_files(build_dir, config=config).values())))
+
     # Add page break before detailed test results section
     content.append("\\clearpage")
     content.append("")
