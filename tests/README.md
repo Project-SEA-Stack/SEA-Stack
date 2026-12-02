@@ -71,8 +71,8 @@ The Chrono job also runs the **full suites** (verification, comparison, long reg
 - **Threads:** two tests run at a time, each with `OMP_NUM_THREADS=2`.
 - **Skipped tests fail the run.** CTest exits with 0 when a test returns its skip code, for example when a Python package is missing; `scripts/ci/check_ctest_junit.py` reads the JUnit report of each suite and fails unless every test ran and passed. The suite scripts write that report with `--junit FILE` (Unix) or `-Junit FILE` (Windows).
 - **Benchmarks do not fail the run.** Timings on shared runners are for information only.
-- **Results:** each job uploads its JUnit reports and logs, and the Chrono job its Markdown reports with figures. The page of a workflow run shows each report's table of checks against limits for every platform.
-- **PDF reports:** the Linux Chrono job writes the regression report as PDF on every run, and the verification and comparison reports with the full suites. The artifact `pdf-reports` holds the PDFs alone with their figures resampled to 150 dpi, for reading on screen; the full-resolution PDFs are in `chrono-linux-reports`.
+- **Results:** each job uploads its JUnit reports and logs. The page of a workflow run shows each report's table of checks against limits for every platform.
+- **PDF reports:** the artifact `test-reports` holds the reports of all three platforms as PDF, in the folders `linux`, `macos` and `windows`, with the figures resampled to 150 dpi for reading on screen. The regression reports are in every run; the verification and comparison reports come with the full suites. The Chrono jobs write the reports as Markdown, and a final job converts them on Linux, where pandoc and LaTeX are installed.
 - **Not covered:** the VSG GUI build and the release packages.
 
 ## Test-only environment variables
