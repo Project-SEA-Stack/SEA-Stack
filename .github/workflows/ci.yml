@@ -1,0 +1,842 @@
+# Continuous integration for SEA-Stack.
+#
+# Test suites and CTest labels are described in tests/README.md and
+# tests/TEST_SUITES_REFERENCE.md. Each job uses the documented build and test
+# entry points under scripts/, so a failure here can be reproduced locally with
+# the same commands.
+name: CI
+
+on:
+  push:
+    branches:
+      - dev
+      - main
+      - 'release/**'
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  # Nightly run of the full test suites on dev. Scheduled runs use the workflow
+  # file on the default branch.
+  schedule:
+    - cron: '17 2 * * *'
+  workflow_dispatch:
+    inputs:
+      full:
+        description: Run the full test suites (verification, comparison, long regression, demo cases, benchmarks)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Thread counts are fixed so that results and timings are comparable between
+  # runs: 2 concurrent tests, each with 2 OpenMP threads. The standard Linux
+  # and Windows runners have 4 virtual CPUs and the macOS runners 3.
+  OMP_NUM_THREADS: '2'
+  OPENBLAS_NUM_THREADS: '1'
+  CTEST_JOBS: '2'
+  MPLBACKEND: Agg
+  # The full suites run nightly, on a manual run, and on a pull request that
+  # carries the label "full-tests". Other runs stop after the unit, regression
+  # and external tests.
+  FULL_SUITES: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full) || contains(github.event.pull_request.labels.*.name, 'full-tests') }}
+  # Scheduled runs test dev; every other run tests the commit that triggered it.
+  CHECKOUT_REF: ${{ github.event_name == 'schedule' && 'dev' || '' }}
+
+jobs:
+  chrono-free:
+    name: Chrono-free build and tests (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            id: linux
+            os: ubuntu-24.04
+          - name: macOS
+            id: macos
+            os: macos-15
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install system packages (Linux)
+        if: ${{ runner.os == 'Linux' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            ninja-build libeigen3-dev libhdf5-dev
+
+      # eigen@3 and libomp are keg-only, so CMake needs their prefixes. The
+      # macOS runner has 7 GB of memory: limit the build to 3 jobs.
+      - name: Install system packages (macOS)
+        if: ${{ runner.os == 'macOS' }}
+        run: |
+          brew install ninja eigen@3 hdf5 libomp
+          {
+            echo "CMAKE_PREFIX_PATH=$(brew --prefix eigen@3):$(brew --prefix hdf5):$(brew --prefix libomp)"
+            echo "CI_HDF5_DIR=$(brew --prefix hdf5)/lib/cmake/hdf5"
+            echo "CMAKE_BUILD_PARALLEL_LEVEL=3"
+          } >> "${GITHUB_ENV}"
+
+      - name: Install Python packages
+        run: python3 -m pip install --requirement tests/regression/run_seastack/requirements.txt
+
+      - name: Record the environment
+        run: |
+          echo "Runner: ${RUNNER_OS} ${RUNNER_ARCH}, image ${ImageOS:-unknown} ${ImageVersion:-unknown}"
+          echo "CPUs: $(getconf _NPROCESSORS_ONLN)"
+          if [[ "${RUNNER_OS}" == "macOS" ]]; then
+            sw_vers
+            sysctl -n machdep.cpu.brand_string hw.memsize
+            brew list --versions eigen@3 hdf5 libomp ninja
+          else
+            grep -m1 'model name' /proc/cpuinfo || true
+            free -g | sed -n '1,2p'
+          fi
+          df -h .
+          cmake --version | head -n 1
+          echo "ninja $(ninja --version)"
+          c++ --version | head -n 1
+          python3 --version
+          python3 -m pip list --format=freeze | grep -i -E '^(numpy|h5py|pyyaml|matplotlib)=='
+          echo "OMP_NUM_THREADS=${OMP_NUM_THREADS} CTEST_JOBS=${CTEST_JOBS}"
+          echo "CMAKE_PREFIX_PATH=${CMAKE_PREFIX_PATH:-}"
+
+      # build.sh passes PythonRoot to CMake, so the tests use the interpreter
+      # that has the packages installed above.
+      - name: Write build-config.json
+        run: |
+          printf '{"ChronoDir": "", "PythonRoot": "%s", "HDF5Dir": "%s", "Generator": ""}\n' \
+            "${pythonLocation}" "${CI_HDF5_DIR:-}" > build-config.json
+          cat build-config.json
+
+      - name: Build
+        id: build
+        run: ./scripts/unix/build.sh --no-chrono --external --verbose
+
+      - name: Run the chrono-free tests
+        id: ctest
+        run: >
+          ctest --test-dir build -C Release -L chrono-free --no-tests=error
+          --output-on-failure -j "${CTEST_JOBS}"
+          --output-junit test-results/chrono-free.xml
+
+      # CTest exits with 0 when a test is skipped. Fail unless every test ran.
+      - name: Check that every test ran and passed
+        if: ${{ !cancelled() && steps.ctest.conclusion != 'skipped' }}
+        run: >
+          python3 scripts/ci/check_ctest_junit.py build/test-results/chrono-free.xml
+          --summary "${GITHUB_STEP_SUMMARY}"
+
+      - name: Downstream-consumer check
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        run: ./scripts/unix/run_consumer_check.sh --work-dir "${RUNNER_TEMP}/consumer-check"
+
+      - name: Record disk use
+        if: ${{ !cancelled() }}
+        run: |
+          df -h .
+          du -sh build || true
+
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chrono-free-${{ matrix.id }}-results
+          path: |
+            build/test-results/
+            build/Testing/Temporary/LastTest.log
+            build/build-diagnostics.log
+          if-no-files-found: warn
+          retention-days: 14
+
+  chrono:
+    name: Chrono build and tests (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            id: linux
+            os: ubuntu-24.04
+            pdf: true
+          - name: macOS
+            id: macos
+            os: macos-15
+            pdf: false
+    env:
+      # PDF reports are written on Linux only; the other platforms write Markdown.
+      PDF_OPTION: ${{ !matrix.pdf && '--no-pdf' || '' }}
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install system packages (Linux)
+        if: ${{ runner.os == 'Linux' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            ninja-build libeigen3-dev libhdf5-dev
+
+      # eigen@3 and libomp are keg-only, so CMake needs their prefixes. The
+      # macOS runner has 7 GB of memory: limit the build to 3 jobs.
+      - name: Install system packages (macOS)
+        if: ${{ runner.os == 'macOS' }}
+        run: |
+          brew install ninja eigen@3 hdf5 libomp
+          {
+            echo "CMAKE_PREFIX_PATH=$(brew --prefix eigen@3):$(brew --prefix hdf5):$(brew --prefix libomp)"
+            echo "CI_HDF5_DIR=$(brew --prefix hdf5)/lib/cmake/hdf5"
+            echo "CMAKE_BUILD_PARALLEL_LEVEL=3"
+          } >> "${GITHUB_ENV}"
+
+      # pytest runs tests/unit/python/test_demo_features.py, which is skipped without it.
+      - name: Install Python packages
+        run: |
+          python3 -m pip install --requirement tests/regression/run_seastack/requirements.txt
+          python3 -m pip install pytest
+
+      - name: Record the environment
+        run: |
+          echo "Runner: ${RUNNER_OS} ${RUNNER_ARCH}, image ${ImageOS:-unknown} ${ImageVersion:-unknown}"
+          echo "CPUs: $(getconf _NPROCESSORS_ONLN)"
+          if [[ "${RUNNER_OS}" == "macOS" ]]; then
+            sw_vers
+            sysctl -n machdep.cpu.brand_string hw.memsize
+            brew list --versions eigen@3 hdf5 libomp ninja
+          else
+            grep -m1 'model name' /proc/cpuinfo || true
+            free -g | sed -n '1,2p'
+          fi
+          df -h .
+          cmake --version | head -n 1
+          echo "ninja $(ninja --version)"
+          c++ --version | head -n 1
+          python3 --version
+          python3 -m pip list --format=freeze | grep -i -E '^(numpy|h5py|pyyaml|matplotlib|pytest)=='
+          echo "OMP_NUM_THREADS=${OMP_NUM_THREADS} CTEST_JOBS=${CTEST_JOBS} FULL_SUITES=${FULL_SUITES}"
+          echo "CMAKE_PREFIX_PATH=${CMAKE_PREFIX_PATH:-}"
+          git log -1 --format='Source: %H %s'
+
+      # Chrono is built by scripts/unix/build_chrono.sh and reused until that
+      # script, the runner image, the compiler or (on macOS) the Homebrew
+      # libraries it links change.
+      - name: Locate the Chrono installation
+        id: chrono
+        run: |
+          toolchain="$(
+            {
+              c++ --version | head -n 1
+              if [[ "${RUNNER_OS}" == "macOS" ]]; then
+                brew list --versions eigen@3 hdf5 libomp
+              fi
+            } | git hash-object --stdin | cut -c1-16
+          )"
+          echo "prefix=${HOME}/seastack-deps/chrono-10.0.0" >> "${GITHUB_OUTPUT}"
+          echo "toolchain=${toolchain}" >> "${GITHUB_OUTPUT}"
+
+      - name: Restore the Chrono installation
+        id: chrono-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.chrono.outputs.prefix }}
+          key: chrono-10.0.0-${{ matrix.os }}-${{ steps.chrono.outputs.toolchain }}-${{ hashFiles('scripts/unix/build_chrono.sh') }}
+
+      - name: Build Chrono
+        if: ${{ steps.chrono-cache.outputs.cache-hit != 'true' }}
+        env:
+          CHRONO_PREFIX: ${{ steps.chrono.outputs.prefix }}
+        run: |
+          # Bash 3.2 (macOS): empty arrays are expanded with the ${a[@]+...} form.
+          options=()
+          if [[ "${RUNNER_OS}" == "macOS" ]]; then
+            options=(--jobs 3 --
+              "-DEIGEN3_INCLUDE_DIR=$(brew --prefix eigen@3)/include/eigen3"
+              "-DHDF5_DIR=$(brew --prefix hdf5)/lib/cmake/hdf5"
+              "-DOpenMP_ROOT=$(brew --prefix libomp)")
+          fi
+          ./scripts/unix/build_chrono.sh --prefix "${CHRONO_PREFIX}" \
+            --work-dir "${RUNNER_TEMP}/chrono-work" ${options[@]+"${options[@]}"}
+          rm -rf "${RUNNER_TEMP}/chrono-work"
+          du -sh "${CHRONO_PREFIX}"
+
+      # Saved here, not at the end of the job, so that a test failure does not
+      # discard the Chrono build.
+      - name: Save the Chrono installation
+        if: ${{ steps.chrono-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.chrono.outputs.prefix }}
+          key: ${{ steps.chrono-cache.outputs.cache-primary-key }}
+
+      # On Linux the Chrono libraries are outside the system library path, so
+      # the test executables need LD_LIBRARY_PATH (docs/build/RELEASE_CHECKLIST.md).
+      - name: Write build-config.json
+        env:
+          CHRONO_PREFIX: ${{ steps.chrono.outputs.prefix }}
+        run: |
+          config_file="$(find "${CHRONO_PREFIX}" -name ChronoConfig.cmake -print | head -n 1)"
+          test -n "${config_file}"
+          printf '{"ChronoDir": "%s", "PythonRoot": "%s", "HDF5Dir": "%s", "Generator": ""}\n' \
+            "$(dirname "${config_file}")" "${pythonLocation}" "${CI_HDF5_DIR:-}" > build-config.json
+          cat build-config.json
+          if [[ "${RUNNER_OS}" == "Linux" ]]; then
+            echo "LD_LIBRARY_PATH=${CHRONO_PREFIX}/lib" >> "${GITHUB_ENV}"
+          fi
+
+      - name: Build
+        id: build
+        run: ./scripts/unix/build.sh --moordyn --external --demos --verbose
+
+      - name: Run the unit tests
+        run: ./scripts/unix/ctest_suite.sh unit -j "${CTEST_JOBS}" --junit test-results/unit.xml
+
+      - name: Run the regression tests
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        run: >
+          ./scripts/unix/ctest_suite.sh regression -j "${CTEST_JOBS}" --no-pdf
+          --junit test-results/regression.xml
+
+      - name: Run the external-module tests
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        run: >
+          ctest --test-dir build -C Release -L '^external$' --no-tests=error
+          --output-on-failure -j "${CTEST_JOBS}"
+          --output-junit test-results/external.xml
+
+      # ---- Full suites (see FULL_SUITES above) ----
+      # With pandoc on PATH, ctest_suite.sh also writes each report as a PDF.
+      - name: Install pandoc and LaTeX
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && env.FULL_SUITES == 'true' && matrix.pdf }}
+        run: |
+          sudo apt-get install --yes --no-install-recommends \
+            pandoc texlive-xetex texlive-latex-recommended texlive-fonts-recommended lmodern
+
+      - name: Run the verification tests
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && env.FULL_SUITES == 'true' }}
+        run: >
+          ./scripts/unix/ctest_suite.sh verification -j "${CTEST_JOBS}" ${PDF_OPTION}
+          --junit test-results/verification.xml
+
+      - name: Run the comparison tests
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && env.FULL_SUITES == 'true' }}
+        run: >
+          ./scripts/unix/ctest_suite.sh comparison -j "${CTEST_JOBS}" ${PDF_OPTION}
+          --junit test-results/comparison.xml
+
+      # Runs last of the CTest suites, so the regression report describes the long run.
+      - name: Run the long regression tests
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && env.FULL_SUITES == 'true' }}
+        run: >
+          ./scripts/unix/ctest_suite.sh regression --long -j "${CTEST_JOBS}" ${PDF_OPTION}
+          --junit test-results/regression-long.xml
+
+      - name: Run the demo cases against their baselines
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && env.FULL_SUITES == 'true' }}
+        run: >
+          python3 tests/regression/run_seastack/run_tests.py --all --quiet
+          --exe build/bin/Release/run_seastack
+
+      # Wall-clock timings on shared runners are for information only, so this
+      # step does not fail the job.
+      - name: Run the benchmarks
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && env.FULL_SUITES == 'true' }}
+        continue-on-error: true
+        run: ./scripts/unix/ctest_suite.sh benchmark --junit test-results/benchmark.xml
+
+      # The report generators keep going when the PDF conversion fails.
+      - name: Check that the PDF reports were written
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && env.FULL_SUITES == 'true' && matrix.pdf }}
+        run: |
+          status=0
+          for report in \
+              regression/report/regression_test_report.pdf \
+              verification/report/verification_report.pdf \
+              comparison/report/comparison_test_report.pdf; do
+            if [[ -s "build/bin/Release/results/tests/${report}" ]]; then
+              echo "[OK] ${report}"
+            else
+              echo "::error::PDF report missing or empty: ${report}"
+              status=1
+            fi
+          done
+          exit "${status}"
+
+      # CTest exits with 0 when a test is skipped. Fail unless every test ran.
+      - name: Check that every test ran and passed
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        run: |
+          suites="unit regression external"
+          if [[ "${FULL_SUITES}" == "true" ]]; then
+            suites="${suites} verification comparison regression-long"
+          fi
+          status=0
+          for suite in ${suites}; do
+            python3 scripts/ci/check_ctest_junit.py "build/test-results/${suite}.xml" \
+              --summary "${GITHUB_STEP_SUMMARY}" || status=1
+          done
+          exit "${status}"
+
+      - name: Record disk use
+        if: ${{ !cancelled() }}
+        run: |
+          df -h .
+          du -sh build || true
+
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chrono-${{ matrix.id }}-results
+          path: |
+            build/test-results/
+            build/Testing/Temporary/LastTest.log
+            build/build-diagnostics.log
+          if-no-files-found: warn
+          retention-days: 14
+
+      # Markdown and PDF reports with the figures they refer to.
+      - name: Upload test reports
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chrono-${{ matrix.id }}-reports
+          path: |
+            build/bin/Release/results/tests/*/report/
+            build/bin/Release/results/tests/**/plots/
+          if-no-files-found: warn
+          retention-days: 30
+
+  # The Windows jobs use the PowerShell entry points under scripts/windows.
+  # Eigen and HDF5 come from the vcpkg checkout on the runner image.
+  chrono-free-windows:
+    name: Chrono-free build and tests (Windows)
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      # Exports the Visual Studio x64 compiler environment (vcvars64.bat) to the
+      # following steps, so that CMake can use Ninja with cl.
+      - name: Set up the MSVC environment
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $vcvars = Join-Path $vsPath 'VC\Auxiliary\Build\vcvars64.bat'
+          if (-not (Test-Path -LiteralPath $vcvars)) { throw "vcvars64.bat not found: $vcvars" }
+          $before = @{}
+          Get-ChildItem Env: | ForEach-Object { $before[$_.Name] = $_.Value }
+          cmd /c "`"$vcvars`" >nul 2>&1 && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$' -and $before[$Matches[1]] -ne $Matches[2]) {
+              "$($Matches[1])=$($Matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            }
+          }
+
+      - name: Locate vcpkg
+        id: vcpkg
+        run: |
+          $root = $env:VCPKG_INSTALLATION_ROOT
+          $commit = git -c safe.directory=* -C $root rev-parse --short=12 HEAD
+          if ($LASTEXITCODE -ne 0) { throw "cannot read the vcpkg commit in $root" }
+          $archives = Join-Path $HOME 'seastack-deps\vcpkg-archives'
+          New-Item -ItemType Directory -Force -Path $archives | Out-Null
+          "commit=$commit" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "archives=$archives" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "VCPKG_DEFAULT_BINARY_CACHE=$archives" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "VCPKG_INSTALLED=$(($root -replace '\\', '/'))/installed/x64-windows" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Restore the vcpkg binary cache
+        id: vcpkg-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.vcpkg.outputs.archives }}
+          key: vcpkg-windows-2022-${{ steps.vcpkg.outputs.commit }}-eigen3-hdf5
+
+      - name: Install Eigen and HDF5
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install eigen3:x64-windows "hdf5[cpp,hl,szip,zlib]:x64-windows"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" list
+
+      - name: Save the vcpkg binary cache
+        if: ${{ steps.vcpkg-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.vcpkg.outputs.archives }}
+          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
+
+      - name: Install Python packages
+        run: python -m pip install --requirement tests/regression/run_seastack/requirements.txt
+
+      - name: Record the environment
+        run: |
+          "Runner: $env:RUNNER_OS $env:RUNNER_ARCH, image $env:ImageOS $env:ImageVersion"
+          "CPUs: $([Environment]::ProcessorCount)"
+          (Get-CimInstance Win32_Processor).Name
+          "Memory: {0:N0} GB" -f ((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, @{n='Used (GB)';e={[int]($_.Used/1GB)}}, @{n='Free (GB)';e={[int]($_.Free/1GB)}}
+          cmake --version | Select-Object -First 1
+          "ninja $(ninja --version)"
+          "MSVC tools $env:VCToolsVersion"
+          python --version
+          python -m pip list --format=freeze | Select-String -Pattern '^(numpy|h5py|pyyaml|matplotlib)==' | ForEach-Object { $_.Line }
+          "OMP_NUM_THREADS=$env:OMP_NUM_THREADS CTEST_JOBS=$env:CTEST_JOBS"
+
+      # CMakePrefixPath lets the Chrono-free configure find Eigen in vcpkg. The
+      # HDF5 DLLs are not copied next to the tests in a Chrono-free build, so
+      # their folder goes on PATH (docs/build/BUILD_WINDOWS.md, Troubleshooting).
+      - name: Write build-config.json and add the HDF5 DLLs to PATH
+        run: |
+          "$($env:VCPKG_INSTALLED -replace '/', '\')\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          [ordered]@{
+            ChronoDir       = ''
+            PythonRoot      = ($env:pythonLocation -replace '\\', '/')
+            HDF5Dir         = "$env:VCPKG_INSTALLED/share/hdf5"
+            CMakePrefixPath = $env:VCPKG_INSTALLED
+            Generator       = ''
+          } | ConvertTo-Json | Set-Content -Encoding ascii build-config.json
+          Get-Content build-config.json
+
+      - name: Build
+        id: build
+        run: .\scripts\windows\build.ps1 -NoChrono -External -Verbose
+
+      - name: Run the chrono-free tests
+        id: ctest
+        run: .\scripts\windows\run_chrono_free_tests.ps1 -j $env:CTEST_JOBS -Junit test-results/chrono-free.xml
+
+      # CTest exits with 0 when a test is skipped. Fail unless every test ran.
+      - name: Check that every test ran and passed
+        if: ${{ !cancelled() && steps.ctest.conclusion != 'skipped' }}
+        run: python scripts/ci/check_ctest_junit.py build/test-results/chrono-free.xml --summary $env:GITHUB_STEP_SUMMARY
+
+      - name: Downstream-consumer check
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        run: .\scripts\windows\run_consumer_check.ps1 -WorkDir (Join-Path $env:RUNNER_TEMP 'consumer-check')
+
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chrono-free-windows-results
+          path: |
+            build/test-results/
+            build/Testing/Temporary/LastTest.log
+            build/build-diagnostics.log
+          if-no-files-found: warn
+          retention-days: 14
+
+  chrono-windows:
+    name: Chrono build and tests (Windows)
+    runs-on: windows-2022
+    timeout-minutes: 240
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      # Exports the Visual Studio x64 compiler environment (vcvars64.bat) to the
+      # following steps, so that CMake can use Ninja with cl.
+      - name: Set up the MSVC environment
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $vcvars = Join-Path $vsPath 'VC\Auxiliary\Build\vcvars64.bat'
+          if (-not (Test-Path -LiteralPath $vcvars)) { throw "vcvars64.bat not found: $vcvars" }
+          $before = @{}
+          Get-ChildItem Env: | ForEach-Object { $before[$_.Name] = $_.Value }
+          cmd /c "`"$vcvars`" >nul 2>&1 && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$' -and $before[$Matches[1]] -ne $Matches[2]) {
+              "$($Matches[1])=$($Matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            }
+          }
+
+      - name: Locate vcpkg and the Chrono installation
+        id: deps
+        run: |
+          $root = $env:VCPKG_INSTALLATION_ROOT
+          $commit = git -c safe.directory=* -C $root rev-parse --short=12 HEAD
+          if ($LASTEXITCODE -ne 0) { throw "cannot read the vcpkg commit in $root" }
+          $archives = Join-Path $HOME 'seastack-deps\vcpkg-archives'
+          New-Item -ItemType Directory -Force -Path $archives | Out-Null
+          "commit=$commit" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "archives=$archives" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "chrono=$(Join-Path $HOME 'seastack-deps\chrono-10.0.0')" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "msvc=$env:VCToolsVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "VCPKG_DEFAULT_BINARY_CACHE=$archives" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "VCPKG_INSTALLED=$(($root -replace '\\', '/'))/installed/x64-windows" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Restore the vcpkg binary cache
+        id: vcpkg-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.deps.outputs.archives }}
+          key: vcpkg-windows-2022-${{ steps.deps.outputs.commit }}-eigen3-hdf5
+
+      - name: Install Eigen and HDF5
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install eigen3:x64-windows "hdf5[cpp,hl,szip,zlib]:x64-windows"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" list
+
+      - name: Save the vcpkg binary cache
+        if: ${{ steps.vcpkg-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.deps.outputs.archives }}
+          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
+
+      # pytest runs tests/unit/python/test_demo_features.py, which is skipped without it.
+      - name: Install Python packages
+        run: |
+          python -m pip install --requirement tests/regression/run_seastack/requirements.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install pytest
+
+      - name: Record the environment
+        run: |
+          "Runner: $env:RUNNER_OS $env:RUNNER_ARCH, image $env:ImageOS $env:ImageVersion"
+          "CPUs: $([Environment]::ProcessorCount)"
+          (Get-CimInstance Win32_Processor).Name
+          "Memory: {0:N0} GB" -f ((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, @{n='Used (GB)';e={[int]($_.Used/1GB)}}, @{n='Free (GB)';e={[int]($_.Free/1GB)}}
+          cmake --version | Select-Object -First 1
+          "ninja $(ninja --version)"
+          "MSVC tools $env:VCToolsVersion"
+          python --version
+          python -m pip list --format=freeze | Select-String -Pattern '^(numpy|h5py|pyyaml|matplotlib|pytest)==' | ForEach-Object { $_.Line }
+          "OMP_NUM_THREADS=$env:OMP_NUM_THREADS CTEST_JOBS=$env:CTEST_JOBS FULL_SUITES=$env:FULL_SUITES"
+          git log -1 --format='Source: %H %s'
+
+      # Chrono is built by scripts/windows/build_chrono.ps1 and reused until that
+      # script, the HDF5 shim, the compiler or the vcpkg checkout changes.
+      - name: Restore the Chrono installation
+        id: chrono-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.deps.outputs.chrono }}
+          key: chrono-10.0.0-windows-2022-msvc${{ steps.deps.outputs.msvc }}-vcpkg${{ steps.deps.outputs.commit }}-${{ hashFiles('scripts/windows/build_chrono.ps1', 'cmake/ChronoHdf5ToolsShim.cmake') }}
+
+      - name: Build Chrono
+        if: ${{ steps.chrono-cache.outputs.cache-hit != 'true' }}
+        env:
+          CHRONO_PREFIX: ${{ steps.deps.outputs.chrono }}
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP 'chrono-work'
+          # The log is uploaded with the test results, so a failed Chrono build can be diagnosed.
+          $log = Join-Path $env:GITHUB_WORKSPACE 'chrono-build.log'
+          .\scripts\windows\build_chrono.ps1 -Prefix $env:CHRONO_PREFIX -WorkDir $work -VcpkgRoot $env:VCPKG_INSTALLATION_ROOT *>&1 |
+            Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Removing the work folder frees disk space; a locked file there must not fail the job.
+          Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
+          exit 0
+
+      # Saved here, not at the end of the job, so that a test failure does not
+      # discard the Chrono build.
+      - name: Save the Chrono installation
+        if: ${{ steps.chrono-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.deps.outputs.chrono }}
+          key: ${{ steps.chrono-cache.outputs.cache-primary-key }}
+
+      - name: Write build-config.json
+        env:
+          CHRONO_PREFIX: ${{ steps.deps.outputs.chrono }}
+        run: |
+          $config = Get-ChildItem -LiteralPath $env:CHRONO_PREFIX -Recurse -File |
+            Where-Object { $_.Name -in 'ChronoConfig.cmake', 'chrono-config.cmake' } | Select-Object -First 1
+          if (-not $config) { throw "no Chrono package config under $env:CHRONO_PREFIX" }
+          # CMakePrefixPath lets vcpkg's HDF5 package find its ZLIB dependency
+          # (docs/build/BUILD_WINDOWS.md, section 2).
+          [ordered]@{
+            ChronoDir       = ($config.DirectoryName -replace '\\', '/')
+            PythonRoot      = ($env:pythonLocation -replace '\\', '/')
+            HDF5Dir         = "$env:VCPKG_INSTALLED/share/hdf5"
+            CMakePrefixPath = $env:VCPKG_INSTALLED
+            Generator       = ''
+          } | ConvertTo-Json | Set-Content -Encoding ascii build-config.json
+          Get-Content build-config.json
+
+      - name: Build
+        id: build
+        run: .\scripts\windows\build.ps1 -MoorDyn -External -Demos -Verbose
+
+      # The test programs load the vcpkg DLLs from the output folder, where
+      # build.ps1 copies them. Fail with a clear message if a DLL staged from
+      # vcpkg imports another vcpkg DLL that was not staged (for example after
+      # vcpkg renames a library), instead of letting every test stop with
+      # 0xc0000135. The listing is uploaded with the test results.
+      - name: Check the staged vcpkg DLLs
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        run: |
+          $bin = 'build\bin\Release'
+          $vcpkgBin = "$($env:VCPKG_INSTALLED -replace '/', '\')\bin"
+          New-Item -ItemType Directory -Force -Path 'build\test-results' | Out-Null
+          $report = 'build\test-results\staged-dlls.txt'
+          $staged = @(Get-ChildItem $bin -Filter *.dll | ForEach-Object { $_.Name })
+          $vcpkgDlls = @(Get-ChildItem $vcpkgBin -Filter *.dll | ForEach-Object { $_.Name })
+          "DLLs in $bin after build.ps1:" | Out-File $report -Encoding utf8
+          $staged | Sort-Object | Out-File $report -Encoding utf8 -Append
+          "DLLs in ${vcpkgBin}:" | Out-File $report -Encoding utf8 -Append
+          $vcpkgDlls | Sort-Object | Out-File $report -Encoding utf8 -Append
+          $missing = @()
+          foreach ($dll in ($staged | Where-Object { $_ -in $vcpkgDlls })) {
+            $imports = @(dumpbin /nologo /dependents (Join-Path $bin $dll) |
+              Where-Object { $_ -match '^\s+\S+\.dll\s*$' } | ForEach-Object { $_.Trim() })
+            "Imports of ${dll}: $($imports -join ', ')" | Out-File $report -Encoding utf8 -Append
+            foreach ($import in $imports) {
+              if ($import -in $vcpkgDlls -and $import -notin $staged) { $missing += "$dll imports $import" }
+            }
+          }
+          Get-Content $report
+          if ($missing) {
+            $missing | ForEach-Object { "::error::vcpkg DLL not staged next to the tests: $_" }
+            exit 1
+          }
+          "[OK] every vcpkg DLL imported by a staged vcpkg DLL is staged"
+
+      - name: Run the unit tests
+        run: .\scripts\windows\run_unit_tests.ps1 -j $env:CTEST_JOBS -Junit test-results/unit.xml
+
+      - name: Run the regression tests
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        run: .\scripts\windows\run_regression_tests.ps1 -j $env:CTEST_JOBS -NoPdf -Junit test-results/regression.xml
+
+      - name: Run the external-module tests
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        run: >
+          ctest --test-dir build -C Release -L '^external$' --no-tests=error
+          --output-on-failure -j $env:CTEST_JOBS
+          --output-junit test-results/external.xml
+
+      # ---- Full suites (see FULL_SUITES above); Markdown reports only ----
+      - name: Run the verification tests
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && env.FULL_SUITES == 'true' }}
+        run: .\scripts\windows\run_verification_tests.ps1 -j $env:CTEST_JOBS -NoPdf -Junit test-results/verification.xml
+
+      - name: Run the comparison tests
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && env.FULL_SUITES == 'true' }}
+        run: .\scripts\windows\run_comparison_tests.ps1 -j $env:CTEST_JOBS -NoPdf -Junit test-results/comparison.xml
+
+      # Runs last of the CTest suites, so the regression report describes the long run.
+      - name: Run the long regression tests
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && env.FULL_SUITES == 'true' }}
+        run: .\scripts\windows\run_regression_tests.ps1 -Long -j $env:CTEST_JOBS -NoPdf -Junit test-results/regression-long.xml
+
+      - name: Run the demo cases against their baselines
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && env.FULL_SUITES == 'true' }}
+        run: >
+          python tests/regression/run_seastack/run_tests.py --all --quiet
+          --exe build/bin/Release/run_seastack.exe
+
+      # Wall-clock timings on shared runners are for information only, so this
+      # step does not fail the job.
+      - name: Run the benchmarks
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && env.FULL_SUITES == 'true' }}
+        continue-on-error: true
+        run: .\scripts\windows\run_benchmarks.ps1
+
+      # CTest exits with 0 when a test is skipped. Fail unless every test ran.
+      - name: Check that every test ran and passed
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        run: |
+          $suites = @('unit', 'regression', 'external')
+          if ($env:FULL_SUITES -eq 'true') { $suites += 'verification', 'comparison', 'regression-long' }
+          $status = 0
+          foreach ($suite in $suites) {
+            python scripts/ci/check_ctest_junit.py "build/test-results/$suite.xml" --summary $env:GITHUB_STEP_SUMMARY
+            if ($LASTEXITCODE -ne 0) { $status = 1 }
+          }
+          exit $status
+
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chrono-windows-results
+          path: |
+            build/test-results/
+            build/Testing/Temporary/LastTest.log
+            build/build-diagnostics.log
+            chrono-build.log
+          if-no-files-found: warn
+          retention-days: 14
+
+      # Markdown reports with the figures they refer to.
+      - name: Upload test reports
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chrono-windows-reports
+          path: |
+            build/bin/Release/results/tests/*/report/
+            build/bin/Release/results/tests/**/plots/
+          if-no-files-found: warn
+          retention-days: 30
+
+  # One status for branch protection: passes only if every job above passed.
+  # Requiring this job means the list of platforms can change without editing
+  # the repository settings.
+  all-checks:
+    name: All checks
+    if: ${{ always() }}
+    needs: [chrono-free, chrono, chrono-free-windows, chrono-windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every job to have passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Job results: ${RESULTS}"
+          for result in ${RESULTS}; do
+            if [[ "${result}" != "success" ]]; then
+              echo "::error::a job did not pass (${result})"
+              exit 1
+            fi
+          done

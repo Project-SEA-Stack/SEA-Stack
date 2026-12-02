@@ -4,6 +4,7 @@
 |----------|-----|
 | [`unix/`](unix/) | Bash drivers for **macOS and Linux** (build, CTest wrappers, demo smoke). |
 | [`windows/`](windows/) | **PowerShell** equivalents for Windows. |
+| [`ci/`](ci/) | Helpers for the continuous integration workflows in `.github/workflows/`. |
 | Repo root of `scripts/` | Cross-platform **Python** helpers (`seastack_build_prepare.py`, `validate_campaign_schema.py`). |
 
 From the **sea-stack** repository root:

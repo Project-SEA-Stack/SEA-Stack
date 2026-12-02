@@ -935,7 +935,8 @@ if ($useChrono -and $chronoContent) {
         $hdf5Root = Split-Path (Split-Path $Matches[1])
         $hdf5BinDir = Join-Path $hdf5Root "bin"
         if (Test-Path -LiteralPath $hdf5BinDir) {
-            $hdf5Dlls = Get-ChildItem -Path $hdf5BinDir -Include "hdf5*.dll", "szip*.dll", "zlib*.dll" -Recurse -ErrorAction SilentlyContinue
+            # vcpkg's zlib DLL is zlib1.dll in older releases and libz.dll in newer ones.
+            $hdf5Dlls = Get-ChildItem -Path $hdf5BinDir -Include "hdf5*.dll", "szip*.dll", "zlib*.dll", "libz.dll" -Recurse -ErrorAction SilentlyContinue
             $copiedCount = 0
             foreach ($dll in $hdf5Dlls) {
                 $destDll = Join-Path $binPath $dll.Name
@@ -1003,8 +1004,10 @@ Write-SeaStackStep "Verifying outputs"
 
 $binDir = Join-Path $buildDir "bin\$BuildType"
 if (Test-Path -LiteralPath $binDir) {
-    $exes = Get-ChildItem -Path $binDir -Filter "*.exe" -ErrorAction SilentlyContinue
-    $dlls = Get-ChildItem -Path $binDir -Filter "*.dll" -ErrorAction SilentlyContinue
+    # @(...) keeps .Count valid under strict mode when there are no (or one) matches,
+    # e.g. no DLLs after a clean Chrono-free build.
+    $exes = @(Get-ChildItem -Path $binDir -Filter "*.exe" -ErrorAction SilentlyContinue)
+    $dlls = @(Get-ChildItem -Path $binDir -Filter "*.dll" -ErrorAction SilentlyContinue)
 
     Write-Detail ('Output: ' + $binDir)
     Write-Detail "Executables: $($exes.Count)  DLLs: $($dlls.Count)"

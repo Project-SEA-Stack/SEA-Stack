@@ -18,6 +18,7 @@ RECOMPARE=0
 LONG=0
 BASELINE=""
 NO_PYTHON=0
+JUNIT=""
 
 usage() {
   cat <<EOF
@@ -43,6 +44,8 @@ Options:
   --long               regression only: SEASTACK_LONG_TESTS=1 for ctest
   --baseline TAG       benchmark only: --baseline for generate_benchmark_report.py
   --no-python          Skip Python-backed reference/analysis CTest labels and post-suite reports
+  --junit FILE         Also write a JUnit XML report of the ctest run (ctest --output-junit);
+                       a relative FILE is taken from the build directory
   -h, --help           This help
 
 Run from any directory; paths are resolved from the repository root.
@@ -73,6 +76,7 @@ while [[ $# -gt 0 ]]; do
     --long) LONG=1; shift ;;
     --baseline) BASELINE="$2"; shift 2 ;;
     --no-python) NO_PYTHON=1; shift ;;
+    --junit) JUNIT="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown option: $1" >&2; usage >&2; exit 1 ;;
   esac
@@ -101,16 +105,17 @@ fi
 
 # Bash 3.2 (macOS default) with set -u: expanding "${arr[@]}" on an empty array
 # triggers "unbound variable" and aborts before ctest runs. Branch on flags instead.
+# ${JUNIT:+...} expands to nothing when --junit was not given.
 inv_ctest() {
   if [[ "${QUIET}" -eq 1 ]]; then
     (cd "${REPO_ROOT}" && ctest -C "${BUILD_TYPE}" --test-dir "${BUILD_PATH}" \
-      --output-on-failure -Q "$@")
+      --output-on-failure -Q ${JUNIT:+--output-junit "${JUNIT}"} "$@")
   elif [[ "${VERBOSE}" -eq 1 ]]; then
     (cd "${REPO_ROOT}" && ctest -C "${BUILD_TYPE}" --test-dir "${BUILD_PATH}" \
-      --output-on-failure -V "$@")
+      --output-on-failure -V ${JUNIT:+--output-junit "${JUNIT}"} "$@")
   else
     (cd "${REPO_ROOT}" && ctest -C "${BUILD_TYPE}" --test-dir "${BUILD_PATH}" \
-      --output-on-failure "$@")
+      --output-on-failure ${JUNIT:+--output-junit "${JUNIT}"} "$@")
   fi
 }
 

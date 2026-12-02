@@ -57,15 +57,24 @@ SEA-Stack’s `build-config.example.json` uses an **install** prefix path such a
 
 ## Windows example (Visual Studio + vcpkg HDF5 / Eigen)
 
-Prerequisites (see [BUILD_WINDOWS.md](BUILD_WINDOWS.md)): Visual Studio C++ workload, CMake, and vcpkg packages such as `hdf5[cpp]:x64-windows` and Eigen if not supplied elsewhere.
+Prerequisites (see [BUILD_WINDOWS.md](BUILD_WINDOWS.md)): Visual Studio C++ workload, CMake, and vcpkg packages such as `hdf5[cpp,hl]:x64-windows` and `eigen3:x64-windows` if not supplied elsewhere. Chrono links the HDF5 high-level libraries, so the `hl` feature is needed as well as `cpp`.
 
-Configure Chrono (adjust paths):
+[`scripts/windows/build_chrono.ps1`](../../scripts/windows/build_chrono.ps1) runs the recipe below for the pinned `10.0.0` tag from a Visual Studio x64 developer shell:
+
+```powershell
+.\scripts\windows\build_chrono.ps1 -Prefix C:/path/to/chrono-install -VcpkgRoot C:/path/to/vcpkg
+```
+
+It also turns off the optional Python parser (`CMAKE_DISABLE_FIND_PACKAGE_Python3=ON`), so no Chrono library links Python. The continuous integration workflow builds Chrono with the same script.
+
+To configure Chrono by hand (adjust paths):
 
 ```powershell
 cmake -S C:/path/to/chrono-src -B C:/path/to/chrono-build `
   -G "Visual Studio 17 2022" -A x64 `
   -DCMAKE_INSTALL_PREFIX=C:/path/to/chrono-install `
   -DCMAKE_TOOLCHAIN_FILE=C:/path/to/vcpkg/scripts/buildsystems/vcpkg.cmake `
+  -DCMAKE_PROJECT_INCLUDE=C:/path/to/sea-stack/cmake/ChronoHdf5ToolsShim.cmake `
   -DBUILD_SHARED_LIBS=ON `
   -DCH_ENABLE_MODULE_PARSERS=ON `
   -DCH_ENABLE_HDF5=ON `
@@ -87,6 +96,8 @@ Then in `build-config.json`:
 ```json
 "ChronoDir": "C:/path/to/chrono-install/cmake"
 ```
+
+**`CMAKE_PROJECT_INCLUDE`** is needed with vcpkg's HDF5: Chrono 10.0.0 links a target named `hdf5::hdf5_tools-shared`, which that package does not export, and the configure otherwise stops with *"target was not found"*. [`cmake/ChronoHdf5ToolsShim.cmake`](../../cmake/ChronoHdf5ToolsShim.cmake) defines the missing target and leaves existing targets untouched.
 
 If you do **not** use the vcpkg toolchain when configuring Chrono, you must still ensure **HDF5**, **ZLIB**, and other transitive dependencies are discoverable (e.g. `CMAKE_PREFIX_PATH` pointing at `vcpkg/installed/x64-windows`). Using **`CMAKE_TOOLCHAIN_FILE`** is the most reproducible approach on Windows.
 
@@ -133,6 +144,18 @@ cmake -S /path/to/chrono-src -B /path/to/chrono-build \
 cmake --build /path/to/chrono-build --parallel
 cmake --install /path/to/chrono-build
 ```
+
+[`scripts/unix/build_chrono.sh`](../../scripts/unix/build_chrono.sh) runs this
+recipe for the pinned `10.0.0` tag and checks the result:
+
+```bash
+./scripts/unix/build_chrono.sh --prefix /path/to/chrono-install                                  # headless
+./scripts/unix/build_chrono.sh --prefix /path/to/chrono-install --vsg --prefix-path /path/to/vsg-install
+```
+
+It also turns off the optional Python parser
+(`CMAKE_DISABLE_FIND_PACKAGE_Python3=ON`), so no Chrono library links Python.
+The continuous integration workflow builds Chrono with the same script.
 
 Notes:
 
@@ -184,6 +207,18 @@ If you will build a redistributable macOS ZIP (`--package`), add these two optio
 
 - **`CMAKE_DISABLE_FIND_PACKAGE_Python3=ON`**: Chrono's Parsers module auto-detects Python and, if found, links `libChrono_parsers` against it (on the release build Mac it found the Command Line Tools Python 3.9). SEA-Stack only uses the YAML parser, but that link would make the package require the build machine's Python install. With this option `CHRONO_HAS_PYTHON` is undefined in `ChConfigParsers.h`, and no Chrono library links Python.
 - **`CH_USE_EIGEN_OPENMP=OFF`**: the macOS v1.0.0 Chrono libraries were built with Eigen's internal OpenMP parallelism off (`EIGEN_DONT_PARALLELIZE`), as in the earlier release candidates. Keep it off so the package matches the tested build.
+
+`scripts/unix/build_chrono.sh` applies both options on macOS. With Homebrew, pass the locations of the keg-only Eigen 3 and libomp, and of HDF5:
+
+```bash
+export CMAKE_PREFIX_PATH="$(brew --prefix eigen@3):$(brew --prefix hdf5):$(brew --prefix libomp)"
+./scripts/unix/build_chrono.sh --prefix /path/to/chrono-install -- \
+  "-DEIGEN3_INCLUDE_DIR=$(brew --prefix eigen@3)/include/eigen3" \
+  "-DHDF5_DIR=$(brew --prefix hdf5)/lib/cmake/hdf5" \
+  "-DOpenMP_ROOT=$(brew --prefix libomp)"
+```
+
+The script also sets `CMAKE_INSTALL_NAME_DIR` to the `lib` folder of the install prefix. Chrono 10.0.0 otherwise installs its libraries with a bare file name as install name, and a program linked against the installation stops with *"dyld: Library not loaded: libChrono_core.dylib"*. A Chrono build tree does not have this problem.
 
 Use a separate Chrono build directory for this configuration and point `ChronoDir` at it. The SEA-Stack packaging step aborts if any bundled library still references a path outside the package.
 

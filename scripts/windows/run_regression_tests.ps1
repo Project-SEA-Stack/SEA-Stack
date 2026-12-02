@@ -21,6 +21,7 @@ param(
     [ValidateSet("Release", "Debug", "RelWithDebInfo", "MinSizeRel")]
     [string]$BuildType  = "Release",
     [int]$j             = 0,  # 0 = auto-detect (all processors), otherwise use specified count
+    [string]$Junit      = "", # Also write a JUnit XML report (ctest --output-junit)
     [string]$Filter,           # Filter by model (sphere, oswec, f3of, rm3)
     [switch]$Recompare,        # Re-run comparison tests to regenerate plots
     [switch]$Long,             # Set SEASTACK_LONG_TESTS=1 for this run only
@@ -46,6 +47,7 @@ if ($Help) {
     Write-Host "  -BuildDir <dir>    Build directory (default: build)"
     Write-Host "  -BuildType <type>  Release|Debug|RelWithDebInfo|MinSizeRel (default: Release)"
     Write-Host "  -j <count>         Number of parallel workers (default: all available processors)"
+    Write-Host "  -Junit <file>      Also write a JUnit XML report (ctest --output-junit); a relative path is taken from the build directory"
     Write-Host "  -Filter <model>    Filter by family (CTest prefix test_regression_<model>_)"
     Write-Host "  -Recompare         Re-run comparison tests to regenerate plots"
     Write-Host "  -Long              Enable long regression tests (SEASTACK_LONG_TESTS=1 for this run)"
@@ -92,6 +94,9 @@ $ctestArgs = @(
     "-j", $workers,
     "--output-on-failure"
 )
+if ($Junit) {
+    $ctestArgs += @("--output-junit", $Junit)
+}
 
 if ($Filter) {
     $ctestArgs += @("-R", "^test_regression_${Filter}_")
