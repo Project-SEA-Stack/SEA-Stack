@@ -317,10 +317,18 @@ jobs:
       - name: Run the unit tests
         run: ./scripts/unix/ctest_suite.sh unit -j "${CTEST_JOBS}" --junit test-results/unit.xml
 
+      # With pandoc on PATH, ctest_suite.sh also writes each report as a PDF.
+      # Ghostscript makes the screen-resolution copies uploaded as pdf-reports.
+      - name: Install pandoc, LaTeX and Ghostscript
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.pdf }}
+        run: |
+          sudo apt-get install --yes --no-install-recommends \
+            pandoc texlive-xetex texlive-latex-recommended texlive-fonts-recommended lmodern ghostscript
+
       - name: Run the regression tests
         if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
         run: >
-          ./scripts/unix/ctest_suite.sh regression -j "${CTEST_JOBS}" --no-pdf
+          ./scripts/unix/ctest_suite.sh regression -j "${CTEST_JOBS}" ${PDF_OPTION}
           --junit test-results/regression.xml
 
       - name: Run the external-module tests
@@ -331,13 +339,6 @@ jobs:
           --output-junit test-results/external.xml
 
       # ---- Full suites (see FULL_SUITES above) ----
-      # With pandoc on PATH, ctest_suite.sh also writes each report as a PDF.
-      - name: Install pandoc and LaTeX
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' && env.FULL_SUITES == 'true' && matrix.pdf }}
-        run: |
-          sudo apt-get install --yes --no-install-recommends \
-            pandoc texlive-xetex texlive-latex-recommended texlive-fonts-recommended lmodern
-
       - name: Run the verification tests
         if: ${{ !cancelled() && steps.build.conclusion == 'success' && env.FULL_SUITES == 'true' }}
         run: >
@@ -370,21 +371,39 @@ jobs:
         continue-on-error: true
         run: ./scripts/unix/ctest_suite.sh benchmark --junit test-results/benchmark.xml
 
-      # The report generators keep going when the PDF conversion fails.
-      - name: Check that the PDF reports were written
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' && env.FULL_SUITES == 'true' && matrix.pdf }}
+      # The report generators keep going when the PDF conversion fails, so the
+      # PDFs are checked here. Each is also copied to pdf-reports/ with its
+      # figures resampled to 150 dpi (lossless), for reading on screen; the
+      # full-resolution PDF stays in the reports artifact.
+      - name: Check and collect the PDF reports
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.pdf }}
         run: |
+          reports="regression/report/regression_test_report.pdf"
+          if [[ "${FULL_SUITES}" == "true" ]]; then
+            reports="${reports} verification/report/verification_report.pdf comparison/report/comparison_test_report.pdf"
+          fi
+          mkdir -p pdf-reports
           status=0
-          for report in \
-              regression/report/regression_test_report.pdf \
-              verification/report/verification_report.pdf \
-              comparison/report/comparison_test_report.pdf; do
-            if [[ -s "build/bin/Release/results/tests/${report}" ]]; then
-              echo "[OK] ${report}"
-            else
+          for report in ${reports}; do
+            source_pdf="build/bin/Release/results/tests/${report}"
+            if [[ ! -s "${source_pdf}" ]]; then
               echo "::error::PDF report missing or empty: ${report}"
               status=1
+              continue
             fi
+            screen_pdf="pdf-reports/$(basename "${report}")"
+            if ! gs -q -dNOPAUSE -dBATCH -dSAFER -sDEVICE=pdfwrite \
+                -dDownsampleColorImages=true -dColorImageDownsampleType=/Bicubic \
+                -dColorImageResolution=150 -dColorImageDownsampleThreshold=1.0 \
+                -dAutoFilterColorImages=false -dColorImageFilter=/FlateEncode \
+                -dDownsampleGrayImages=true -dGrayImageDownsampleType=/Bicubic \
+                -dGrayImageResolution=150 -dGrayImageDownsampleThreshold=1.0 \
+                -dAutoFilterGrayImages=false -dGrayImageFilter=/FlateEncode \
+                -sOutputFile="${screen_pdf}" "${source_pdf}" || [[ ! -s "${screen_pdf}" ]]; then
+              echo "::warning::could not resample ${report}; uploading the full-resolution PDF"
+              cp "${source_pdf}" "${screen_pdf}"
+            fi
+            echo "[OK] ${report}: $(du -h "${source_pdf}" | cut -f1) -> $(du -h "${screen_pdf}" | cut -f1)"
           done
           exit "${status}"
 
@@ -402,6 +421,21 @@ jobs:
               --summary "${GITHUB_STEP_SUMMARY}" || status=1
           done
           exit "${status}"
+
+      # The summary of measured values against their limits, from each report,
+      # on the page of the workflow run.
+      - name: Show the checks against limits on the run page
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        run: |
+          reports="regression/report/regression_test_report.md"
+          if [[ "${FULL_SUITES}" == "true" ]]; then
+            reports="${reports} verification/report/verification_report.md comparison/report/comparison_test_report.md"
+          fi
+          for report in ${reports}; do
+            python3 scripts/ci/report_section.py "build/bin/Release/results/tests/${report}" \
+              --title "${report%%/*} checks against limits (${{ matrix.name }})" \
+              --summary "${GITHUB_STEP_SUMMARY}" || true
+          done
 
       - name: Record disk use
         if: ${{ !cancelled() }}
@@ -430,6 +464,16 @@ jobs:
           path: |
             build/bin/Release/results/tests/*/report/
             build/bin/Release/results/tests/**/plots/
+          if-no-files-found: warn
+          retention-days: 30
+
+      # The PDFs alone, at screen resolution: the download for reading the reports.
+      - name: Upload the PDF reports
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && matrix.pdf }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pdf-reports
+          path: pdf-reports/
           if-no-files-found: warn
           retention-days: 30
 
@@ -793,6 +837,21 @@ jobs:
             if ($LASTEXITCODE -ne 0) { $status = 1 }
           }
           exit $status
+
+      # The summary of measured values against their limits, from each report,
+      # on the page of the workflow run.
+      - name: Show the checks against limits on the run page
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        run: |
+          $reports = @('regression/report/regression_test_report.md')
+          if ($env:FULL_SUITES -eq 'true') {
+            $reports += 'verification/report/verification_report.md', 'comparison/report/comparison_test_report.md'
+          }
+          foreach ($report in $reports) {
+            $suite = ($report -split '/')[0]
+            python scripts/ci/report_section.py "build/bin/Release/results/tests/$report" --title "$suite checks against limits (Windows)" --summary $env:GITHUB_STEP_SUMMARY
+          }
+          exit 0
 
       - name: Upload test results
         if: ${{ !cancelled() }}

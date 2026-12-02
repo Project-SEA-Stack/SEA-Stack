@@ -71,7 +71,8 @@ The Chrono job also runs the **full suites** (verification, comparison, long reg
 - **Threads:** two tests run at a time, each with `OMP_NUM_THREADS=2`.
 - **Skipped tests fail the run.** CTest exits with 0 when a test returns its skip code, for example when a Python package is missing; `scripts/ci/check_ctest_junit.py` reads the JUnit report of each suite and fails unless every test ran and passed. The suite scripts write that report with `--junit FILE` (Unix) or `-Junit FILE` (Windows).
 - **Benchmarks do not fail the run.** Timings on shared runners are for information only.
-- **Results:** each job uploads its JUnit reports and logs, and the Chrono job its Markdown reports with figures. The full suites on Linux also write the reports as PDF.
+- **Results:** each job uploads its JUnit reports and logs, and the Chrono job its Markdown reports with figures. The page of a workflow run shows each report's table of checks against limits for every platform.
+- **PDF reports:** the Linux Chrono job writes the regression report as PDF on every run, and the verification and comparison reports with the full suites. The artifact `pdf-reports` holds the PDFs alone with their figures resampled to 150 dpi, for reading on screen; the full-resolution PDFs are in `chrono-linux-reports`.
 - **Not covered:** the VSG GUI build and the release packages.
 
 ## Test-only environment variables
@@ -89,7 +90,7 @@ verification and comparison generators.
 
 ## Reports (summary)
 
-Regression, verification, and comparison can produce **Markdown** reports under `build/bin/<Config>/results/tests/...` (e.g. `.../regression/report/regression_test_report.md`). **PDF** needs Pandoc and a LaTeX engine (MiKTeX, MacTeX, TeX Live); Windows runners add PDF when `pandoc` is on `PATH` unless you pass `-NoPdf`. Markdown is still written if PDF conversion fails.
+Regression, verification, and comparison can produce **Markdown** reports under `build/bin/<Config>/results/tests/...` (e.g. `.../regression/report/regression_test_report.md`). Each report starts with a table of **checks against limits**: one row per case with its status and the check that is closest to its limit (measured value, limit and share of the limit used), followed by every check that is outside a limit or a warning threshold. The numbers come from the status files that the comparisons write. **PDF** needs Pandoc and a LaTeX engine (MiKTeX, MacTeX, TeX Live); Windows runners add PDF when `pandoc` is on `PATH` unless you pass `-NoPdf`. Markdown is still written if PDF conversion fails.
 
 The CTest report tests `verification_report_generation` and `comparison_report_generation` fail when no status file is found, when a status file cannot be read, when a status is FAIL or not recognised, or when a PASS or WARN has no positive comparison count. Both also fail when a case registered in the build has no result, when a result belongs to no registered case, or (verification) when a test name has more than one status file. The registered cases are written at configure time to `tests/verification/expected_groups.txt` and `tests/comparison/expected_cases.txt` in the build directory; `rm3_mooring` is registered only with `SEASTACK_ENABLE_MOORING=ON`. The report's summary outcome uses the same checks.
 
