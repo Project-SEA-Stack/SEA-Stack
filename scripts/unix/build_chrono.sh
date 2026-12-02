@@ -61,6 +61,10 @@ done
 command -v git >/dev/null || fail "git not on PATH"
 command -v cmake >/dev/null || fail "cmake not on PATH"
 
+# Absolute prefix: it is written into the installed libraries on macOS.
+mkdir -p "${PREFIX}"
+PREFIX="$(cd "${PREFIX}" && pwd)"
+
 SOURCE_DIR="${WORK_DIR}/chrono"
 BUILD_DIR="${WORK_DIR}/build"
 
@@ -102,6 +106,10 @@ cmake_args=(
 )
 if [[ "$(uname -s)" == "Darwin" ]]; then
   cmake_args+=(-DCH_USE_EIGEN_OPENMP=OFF)
+  # Chrono 10.0.0 installs its libraries with a bare file name as install name
+  # (libChrono_core.dylib), so programs linked against the installation fail to
+  # start with "dyld: Library not loaded". Record the absolute path instead.
+  cmake_args+=("-DCMAKE_INSTALL_NAME_DIR=${PREFIX}/lib")
 fi
 if command -v ninja >/dev/null; then
   cmake_args+=(-G Ninja)
@@ -135,6 +143,19 @@ if grep -R -l -E -e '-m(arch|tune)=native' "${chrono_dir}" >/dev/null 2>&1; then
   fail "the installed Chrono package exports -march=native / -mtune=native (${chrono_dir})"
 fi
 echo "   [OK] no -march=native / -mtune=native in the exported targets"
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  # Every installed library, and every library it depends on, must be recorded
+  # by an absolute or @-relative path (see CMAKE_INSTALL_NAME_DIR above).
+  for dylib in "${PREFIX}"/lib/*.dylib; do
+    [[ -e "${dylib}" ]] || fail "no libraries found under ${PREFIX}/lib"
+    [[ -L "${dylib}" ]] && continue
+    bare_names="$(otool -L "${dylib}" | tail -n +2 | awk '{print $1}' | grep -v -E '^(/|@)' || true)"
+    if [[ -n "${bare_names}" ]]; then
+      fail "${dylib} records a library without a path: ${bare_names}"
+    fi
+  done
+  echo "   [OK] installed libraries are recorded by path"
+fi
 echo ""
 echo "Chrono ${CHRONO_TAG} installed."
 echo "ChronoDir: ${chrono_dir}"
