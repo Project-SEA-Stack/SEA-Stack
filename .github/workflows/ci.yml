@@ -666,9 +666,14 @@ jobs:
           CHRONO_PREFIX: ${{ steps.deps.outputs.chrono }}
         run: |
           $work = Join-Path $env:RUNNER_TEMP 'chrono-work'
-          .\scripts\windows\build_chrono.ps1 -Prefix $env:CHRONO_PREFIX -WorkDir $work -VcpkgRoot $env:VCPKG_INSTALLATION_ROOT
+          # The log is uploaded with the test results, so a failed Chrono build can be diagnosed.
+          $log = Join-Path $env:GITHUB_WORKSPACE 'chrono-build.log'
+          .\scripts\windows\build_chrono.ps1 -Prefix $env:CHRONO_PREFIX -WorkDir $work -VcpkgRoot $env:VCPKG_INSTALLATION_ROOT *>&1 |
+            Tee-Object -FilePath $log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Remove-Item -Recurse -Force $work
+          # Removing the work folder frees disk space; a locked file there must not fail the job.
+          Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
+          exit 0
 
       # Saved here, not at the end of the job, so that a test failure does not
       # discard the Chrono build.
@@ -761,6 +766,7 @@ jobs:
             build/test-results/
             build/Testing/Temporary/LastTest.log
             build/build-diagnostics.log
+            chrono-build.log
           if-no-files-found: warn
           retention-days: 14
 
