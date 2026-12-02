@@ -818,3 +818,25 @@ jobs:
             build/bin/Release/results/tests/**/plots/
           if-no-files-found: warn
           retention-days: 30
+
+  # One status for branch protection: passes only if every job above passed.
+  # Requiring this job means the list of platforms can change without editing
+  # the repository settings.
+  all-checks:
+    name: All checks
+    if: ${{ always() }}
+    needs: [chrono-free, chrono, chrono-free-windows, chrono-windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every job to have passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Job results: ${RESULTS}"
+          for result in ${RESULTS}; do
+            if [[ "${result}" != "success" ]]; then
+              echo "::error::a job did not pass (${result})"
+              exit 1
+            fi
+          done
