@@ -32,7 +32,7 @@ $repoRoot = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $MyInvoca
 if ($Help) {
     Write-Host "`nSEA-Stack Unit Test Runner" -ForegroundColor Cyan
     Write-Host "==========================" -ForegroundColor Cyan
-    Write-Host "`nRuns CTest tests with label `unit`.`n"
+    Write-Host "`nRuns CTest tests with label unit.`n"
     Write-Host "OPTIONS:" -ForegroundColor Yellow
     Write-Host "  -BuildDir <dir>    Build directory (default: build)"
     Write-Host "  -BuildType <type>  Release|Debug|RelWithDebInfo|MinSizeRel (default: Release)"
