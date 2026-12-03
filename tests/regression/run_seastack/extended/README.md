@@ -35,6 +35,21 @@ The references were written by a build of v1.2.0 on Windows. The other
 root attributes give the version, the time step and number of samples of the
 run, and the SHA-256 digests of its input files.
 
+## Known platform differences
+
+On macOS (arm64) the two 5SA cases differ from the references by more than
+the limit: the surge displacement of the moored bodies by 0.6 % (`spreading`)
+and 1 % (`bimodal`) over the 600 s run, and the other motions by up to 8e-4.
+Linux and Windows agree with the references to 2e-10, and the six cases
+without mooring agree on macOS to 2e-7. The cause is not yet known.
+
+Until it is, `KNOWN_PLATFORM_DIFFERENCES` in `motion_signals.py` lists the two
+cases for macOS. There they are still run, their signals and sample times must
+match the reference, and each error is printed as `INFO`, but the errors do
+not decide the result. The summary line names the cases that were run but not
+judged. Remove the entries when the difference is resolved; do not widen the
+limit or rewrite the references instead.
+
 ## Running
 
 From the repository root, after a build:

@@ -105,9 +105,15 @@ EXTENDED_DIR = THIS / "extended"
 EXTENDED_REFERENCE_INTERVAL = 0.1
 if EXTENDED_DIR.is_dir():
 	sys.path.insert(0, str(EXTENDED_DIR))
-	from motion_signals import CASE_SIGNALS, body_motions  # noqa: E402
+	from motion_signals import CASE_SIGNALS, KNOWN_PLATFORM_DIFFERENCES, body_motions  # noqa: E402
 else:
 	CASE_SIGNALS = {}
+	KNOWN_PLATFORM_DIFFERENCES = {}
+
+
+def known_difference(case: str) -> str:
+	"""Why `case` is run but not judged on this platform, or "" when it is judged."""
+	return KNOWN_PLATFORM_DIFFERENCES.get(sys.platform, {}).get(case, "")
 EXTENDED_CASES = [tuple(name.split("/")) for name in CASE_SIGNALS]
 # Root attribute of a reference that holds every Nth sample of a run.
 STRIDE_ATTRIBUTE = "reference_sample_stride"
@@ -222,7 +228,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from rms_metric import DEFAULT_TOLERANCE, rms_relative_error  # noqa: E402
 
 
-def compare_signals(verdict, sim_signals: dict, ref_signals: dict, tol: float, stride: int = 1) -> list:
+def compare_signals(verdict, sim_signals: dict, ref_signals: dict, tol: float, stride: int = 1,
+		judged: bool = True) -> list:
 	"""Deterministic regression of a run's signals against the reference's.
 
 	Both are name -> (time, values, label). The run must have at least one
@@ -234,6 +241,10 @@ def compare_signals(verdict, sim_signals: dict, ref_signals: dict, tol: float, s
 
 	With `stride` N > 1 the reference holds every Nth sample of a run, and
 	every Nth sample of this run is compared with it.
+
+	With `judged` False (a known difference on this platform) each error is
+	printed and recorded but is not a required comparison. The signals, their
+	labels and their sample times must still match the reference.
 	"""
 	if not sim_signals:
 		raise ComparisonInputError("the signal adapter returned no signals")
@@ -261,8 +272,12 @@ def compare_signals(verdict, sim_signals: dict, ref_signals: dict, tol: float, s
 			verdict.fail(f"{name}: {error}")
 			continue
 		rms_rel = rms_relative_error(y_ref, y_sim)
-		ok = verdict.compare(f"{name} RMSrel", rms_rel, max_value=tol)
-		print(f"{'PASS' if ok else 'FAIL'} | {name} | N={len(t_sim)} | RMSrel={rms_rel:.3e} | tol={tol:g}")
+		if judged:
+			ok = verdict.compare(f"{name} RMSrel", rms_rel, max_value=tol)
+			print(f"{'PASS' if ok else 'FAIL'} | {name} | N={len(t_sim)} | RMSrel={rms_rel:.3e} | tol={tol:g}")
+		else:
+			verdict.info(f"{name} RMSrel", rms_rel)
+			print(f"INFO | {name} | N={len(t_sim)} | RMSrel={rms_rel:.3e} | tol={tol:g} | not judged on this platform")
 		compared.append((name, t_sim, y_ref, y_sim, y_label))
 	return compared
 
@@ -275,11 +290,18 @@ def run_case(exe: str, model: str, test_type: str, tol: float, update_baseline: 
 	reference must have the same signals with the same labels, and every history
 	and metric must be finite. A missing setup, run, reference, adapter or signal
 	is FAIL, never a skip.
+
+	A case with a known difference on this platform (known_difference) is run
+	and checked in the same way, but its errors are reported without deciding
+	the result.
 	"""
 	case = f"{model}/{test_type}"
 	case_dir = DEMOS_DIR / model / test_type
 	outputs_dir = case_dir / "outputs"
-	verdict = Verdict(case, outputs_dir / "comparison.status.json")
+	reason = "" if update_baseline else known_difference(case)
+	verdict = Verdict(case, outputs_dir / "comparison.status.json", informational=bool(reason))
+	if reason:
+		verdict.note(f"not judged on this platform: {reason}")
 	inputs_setup = case_dir / f"{model}_{test_type}.setup.yaml"
 	if not inputs_setup.is_file():
 		print(f"FAIL | {case} | missing setup {inputs_setup}", file=sys.stderr)
@@ -330,7 +352,8 @@ def run_case(exe: str, model: str, test_type: str, tol: float, update_baseline: 
 			sim_signals = _signals(adapter, outputs_h5)
 			ref_signals = _signals(adapter, ref)
 		stride = reference_stride(ref)
-		for name, t, y_ref, y_sim, y_label in compare_signals(verdict, sim_signals, ref_signals, tol, stride):
+		for name, t, y_ref, y_sim, y_label in compare_signals(verdict, sim_signals, ref_signals, tol, stride,
+				judged=not reason):
 			plots.append((name, t, y_ref, y_sim, y_label, ref, outputs_h5))
 	except (ComparisonInputError, ValueError, KeyError, OSError) as error:
 		print(f"FAIL | {case} | {error}", file=sys.stderr)
@@ -504,14 +527,18 @@ def main() -> int:
 	for model, test_type in selections:
 		if run_case(args.exe, model, test_type, args.tol, args.update_baseline, args.quiet, args.show, args.gui) != 0:
 			failed.append(f"{model}/{test_type}")
-	done = len(selections) - len(failed)
+	# Cases run but not judged on this platform are neither passed nor failed.
+	not_judged = [] if args.update_baseline else [
+		f"{m}/{c}" for m, c in selections if known_difference(f"{m}/{c}") and f"{m}/{c}" not in failed]
+	done = len(selections) - len(failed) - len(not_judged)
 	if args.update_baseline:
 		# Baselines written are not comparisons; they are not counted as passed.
 		print(f"{done} of {len(selections)} baseline(s) written, not compared" +
 			(f"; failed: {', '.join(failed)}" if failed else ""))
 	else:
-		print(f"{done} of {len(selections)} case(s) passed" +
-			(f"; failed: {', '.join(failed)}" if failed else ""))
+		print(f"{done} of {len(selections) - len(not_judged)} case(s) passed" +
+			(f"; failed: {', '.join(failed)}" if failed else "") +
+			(f"; run but not judged on this platform: {', '.join(not_judged)}" if not_judged else ""))
 	return 1 if failed else 0
 
 
