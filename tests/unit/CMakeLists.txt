@@ -437,6 +437,10 @@ if(Python3_FOUND)
     add_test(NAME test_report_summary
         COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/python/test_report_summary.py")
     set_tests_properties(test_report_summary PROPERTIES LABELS "unit;chrono-free")
+    # Retry decision for workflow runs with unstarted jobs (standard library only).
+    add_test(NAME test_unstarted_jobs
+        COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/python/test_unstarted_jobs.py")
+    set_tests_properties(test_unstarted_jobs PROPERTIES LABELS "unit;chrono-free")
     add_test(
         NAME test_demo_features_python
         COMMAND ${Python3_EXECUTABLE}
