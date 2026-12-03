@@ -13,9 +13,7 @@ function(build_unit_test TEST_NAME)
     )
     set_tests_properties(${TEST_NAME} PROPERTIES LABELS "unit" COST 1)
     # On Windows, prepend DLL search paths so Chrono/HDF5 DLLs are found (same as legacy project)
-    if(CMAKE_SYSTEM_NAME STREQUAL "Windows" AND DEFINED TEST_ENVIRONMENT)
-        set_tests_properties(${TEST_NAME} PROPERTIES ENVIRONMENT "${TEST_ENVIRONMENT}")
-    endif()
+    seastack_prepend_test_dll_path(${TEST_NAME})
 endfunction()
 
 # Windows: an unactivated conda interpreter cannot load numpy/h5py DLLs unless
@@ -483,9 +481,7 @@ add_test(
     COMMAND $<TARGET_FILE:test_doctor>
 )
 set_tests_properties(test_doctor PROPERTIES LABELS "unit;chrono-free" COST 1)
-if(CMAKE_SYSTEM_NAME STREQUAL "Windows" AND DEFINED TEST_ENVIRONMENT)
-    set_tests_properties(test_doctor PROPERTIES ENVIRONMENT "${TEST_ENVIRONMENT}")
-endif()
+seastack_prepend_test_dll_path(test_doctor)
 
 # Excitation ramp accumulation test (Chrono-free, HDF5-free)
 # Regression test for the excitation ramp bug where ComputeFromTFData()
@@ -583,9 +579,7 @@ if(TARGET Chrono::Chrono_core AND TARGET SEAStack::Core)
         WORKING_DIRECTORY "$<TARGET_FILE_DIR:test_eigen_allocator_abi>"
         COMMAND $<TARGET_FILE:test_eigen_allocator_abi>)
     set_tests_properties(test_eigen_allocator_abi PROPERTIES LABELS "unit;chrono" COST 1)
-    if(CMAKE_SYSTEM_NAME STREQUAL "Windows" AND DEFINED TEST_ENVIRONMENT)
-        set_tests_properties(test_eigen_allocator_abi PROPERTIES ENVIRONMENT "${TEST_ENVIRONMENT}")
-    endif()
+    seastack_prepend_test_dll_path(test_eigen_allocator_abi)
 endif()
 
 # Constant-coefficient (regular-wave) radiation: H5 scaling, matching, builder,

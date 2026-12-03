@@ -524,7 +524,8 @@ if(TARGET external_pto_example)
 endif()
 
 # ── Tests ────────────────────────────────────────────────────────────────────
-# Helper (Windows): set TEST_ENVIRONMENT so ctest finds Chrono/HDF5 DLLs
+# Helper (Windows): set SEASTACK_TEST_DLL_DIRS, the directories with the
+# Chrono, HDF5 and MoorDyn DLLs, in the order in which they go on PATH.
 function(seastack_configure_test_environment)
     set(DLL_DIRS "")
     set(SEASTACK_DLL_DIRS "${CMAKE_BINARY_DIR}/bin/Release;${CMAKE_BINARY_DIR}/bin/RelWithDebInfo;${CMAKE_BINARY_DIR}/bin/MinSizeRel;${CMAKE_BINARY_DIR}/bin/Debug")
@@ -557,7 +558,36 @@ function(seastack_configure_test_environment)
     if(SEASTACK_ENABLE_MOORING AND TARGET moordyn)
         list(APPEND DLL_DIRS "$<TARGET_FILE_DIR:moordyn>")
     endif()
-    set(TEST_ENVIRONMENT "PATH=${DLL_DIRS};$ENV{PATH}" PARENT_SCOPE)
+    list(REMOVE_DUPLICATES DLL_DIRS)
+    set(SEASTACK_TEST_DLL_DIRS "${DLL_DIRS}" PARENT_SCOPE)
+endfunction()
+
+# Helper (Windows): put the directories of SEASTACK_TEST_DLL_DIRS in front of
+# the PATH that ctest runs TEST_NAME with. Does nothing when the list is not
+# defined (other platforms and Chrono-free builds).
+function(seastack_prepend_test_dll_path TEST_NAME)
+    if(NOT DEFINED SEASTACK_TEST_DLL_DIRS)
+        return()
+    endif()
+    if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.22")
+        # Each entry puts one directory in front of PATH, so the last entry
+        # ends up first: add the directories in reverse order.
+        set(_dirs ${SEASTACK_TEST_DLL_DIRS})
+        list(REVERSE _dirs)
+        foreach(_dir IN LISTS _dirs)
+            set_property(TEST ${TEST_NAME} APPEND PROPERTY ENVIRONMENT_MODIFICATION
+                "PATH=path_list_prepend:${_dir}")
+        endforeach()
+    else()
+        # ENVIRONMENT is a semicolon-separated list of VAR=VALUE entries. The
+        # separators inside the PATH value are escaped so that it stays one
+        # entry; unescaped, PATH would be the first directory alone. The PATH
+        # of the configure step is recorded here, not that of the test run.
+        file(TO_CMAKE_PATH "$ENV{PATH}" _configure_path)
+        set(_path ${SEASTACK_TEST_DLL_DIRS} ${_configure_path})
+        string(REPLACE ";" "\\;" _path "${_path}")
+        set_property(TEST ${TEST_NAME} APPEND PROPERTY ENVIRONMENT "PATH=${_path}")
+    endif()
 endfunction()
 
 if(SEASTACK_ENABLE_TESTS)
