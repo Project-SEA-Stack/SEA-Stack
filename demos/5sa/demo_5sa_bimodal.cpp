@@ -22,6 +22,8 @@
 #include <iomanip>
 #include <vector>
 
+#include <seastack/adapters/chrono/viz_extractor.h>
+
 #include "five_sa_model_setup.h"
 
 using namespace chrono;
@@ -108,6 +110,11 @@ int main(int argc, char* argv[]) {
         return hydro_forces.GetMooringLineStates();
     });
 #endif
+
+    // Without a viewer nothing draws the ram springs; stop Chrono rebuilding their coils every step.
+    if (!visualizationOn) {
+        seastack::chrono::RemoveLinkVisualShapes(system);
+    }
 
     std::vector<double> time_vector;
     std::vector<double> body3_heave;

@@ -117,6 +117,8 @@ BodyForces HydroForces::Evaluate(const SystemState& state, double time,
                     break;
                 case HydroComponentType::kDamping:
                 case HydroComponentType::kExternal:
+                    profile_stats_.other_seconds += elapsed;
+                    profile_stats_.other_calls++;
                     break;
             }
         } else {

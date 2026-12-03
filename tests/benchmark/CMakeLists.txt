@@ -159,6 +159,22 @@ if(SEASTACK_ENABLE_MOORING)
 endif()
 
 # ═══════════════════════════════════════════════════════════════════════════════
+# Force-component timing without Chrono
+#
+# bench_hydro_kernels times the hydrodynamic force components (radiation,
+# excitation, hydrostatics / nonlinear Froude-Krylov) on the demo BEM data with
+# a prescribed body motion. It prints a CSV table and is run by hand; it is not
+# a CTest test and takes no part in the benchmark report below.
+# ═══════════════════════════════════════════════════════════════════════════════
+if(TARGET seastack_hydro_io)
+    add_executable(bench_hydro_kernels kernels/bench_hydro_kernels.cpp)
+    target_link_libraries(bench_hydro_kernels PRIVATE SEAStack::HydroIO)
+    target_compile_features(bench_hydro_kernels PRIVATE ${SEASTACK_CXX_STANDARD})
+    target_compile_definitions(bench_hydro_kernels PRIVATE "SEASTACK_SOURCE_DIR=\"${CMAKE_SOURCE_DIR}\"")
+    seastack_apply_compile_settings(bench_hydro_kernels)
+endif()
+
+# ═══════════════════════════════════════════════════════════════════════════════
 # Benchmark Report Generation
 #
 # Runs after all benchmark executables via FIXTURES_REQUIRED.

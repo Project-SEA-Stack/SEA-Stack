@@ -106,6 +106,25 @@ int main() {
         TEST_ASSERT(e.Value(20.0) == 3.0 && e.Value(19.999) == 2.0, "same-time change replaces the previous one");
     }
 
+    // ---- E1b. Intervals over which e is constant ----
+    {
+        AmplitudeEnvelope e;
+        double value = 0.0;
+        TEST_ASSERT(e.IsConstantOver(-1e3, 1e3, value) && value == 1.0, "no change: constant 1 everywhere");
+        e.RampTo(5.0, 1.0, 2.0);
+        TEST_ASSERT(e.IsConstantOver(0.0, 100.0, value) && value == 1.0, "change to the same value: still constant 1");
+        e.RampTo(10.0, 0.5, 4.0);
+        TEST_ASSERT(e.IsConstantOver(0.0, 9.0, value) && value == 1.0, "interval before the change");
+        TEST_ASSERT(!e.IsConstantOver(0.0, 11.0, value), "interval reaching into the change");
+        TEST_ASSERT(!e.IsConstantOver(11.0, 12.0, value), "interval inside the change");
+        TEST_ASSERT(!e.IsConstantOver(13.0, 50.0, value), "interval starting inside the change");
+        TEST_ASSERT(e.IsConstantOver(14.0, 50.0, value) && value == 0.5, "interval after the change");
+        e.RampTo(20.0, 2.0, 0.0);
+        TEST_ASSERT(!e.IsConstantOver(19.0, 20.0, value), "interval ending on a step change");
+        TEST_ASSERT(e.IsConstantOver(20.0, 30.0, value) && value == 2.0, "interval starting on a step change");
+        TEST_ASSERT(e.IsConstantOver(14.0, 19.9, value) && value == 0.5, "interval between two changes");
+    }
+
     // ---- E2. Rejected changes ----
     {
         AmplitudeEnvelope e;

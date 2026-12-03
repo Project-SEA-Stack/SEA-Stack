@@ -41,6 +41,18 @@ double AmplitudeEnvelope::Value(double time) const {
     return s.v0 + (s.v1 - s.v0) * 0.5 * (1.0 - std::cos(kPi * u));
 }
 
+bool AmplitudeEnvelope::IsConstantOver(double begin, double end, double& value) const {
+    value = Value(begin);
+    // A change from v0 to v1 takes place over [t0, t1]. e keeps one value
+    // over [begin, end] when no such change overlaps the interval.
+    for (const Segment& s : segments_) {
+        if (s.v0 != s.v1 && s.t0 <= end && s.t1 > begin) {
+            return false;
+        }
+    }
+    return true;
+}
+
 double AmplitudeEnvelope::RampTo(double start_time, double target, double duration) {
     if (!std::isfinite(start_time) || !std::isfinite(target) || !std::isfinite(duration)) {
         throw std::invalid_argument("AmplitudeEnvelope::RampTo: arguments must be finite");

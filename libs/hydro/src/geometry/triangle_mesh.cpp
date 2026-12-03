@@ -19,6 +19,26 @@ Eigen::AlignedBox3d TriangleMesh::bounding_box() const {
     return box;
 }
 
+void TriangleMesh::TransformVertices(const Eigen::Affine3d& body_to_world, Eigen::Matrix3Xd& world) const {
+    const int nv = num_vertices();
+    world.resize(3, nv);
+    // world = R v + t, written out per coordinate on plain doubles (see
+    // vec3.h for the reason).
+    const Eigen::Matrix3d linear = body_to_world.linear();
+    const Eigen::Vector3d translation = body_to_world.translation();
+    const double r00 = linear(0, 0), r01 = linear(0, 1), r02 = linear(0, 2), tx = translation.x();
+    const double r10 = linear(1, 0), r11 = linear(1, 1), r12 = linear(1, 2), ty = translation.y();
+    const double r20 = linear(2, 0), r21 = linear(2, 1), r22 = linear(2, 2), tz = translation.z();
+    for (int i = 0; i < nv; ++i) {
+        const double x = vertices(i, 0);
+        const double y = vertices(i, 1);
+        const double z = vertices(i, 2);
+        world(0, i) = r00 * x + r01 * y + r02 * z + tx;
+        world(1, i) = r10 * x + r11 * y + r12 * z + ty;
+        world(2, i) = r20 * x + r21 * y + r22 * z + tz;
+    }
+}
+
 TriangleMesh::TopologyInfo TriangleMesh::AnalyzeTopology() const {
     TopologyInfo info{};
     info.is_closed = false;

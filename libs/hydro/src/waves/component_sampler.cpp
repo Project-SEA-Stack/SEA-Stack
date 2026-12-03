@@ -26,6 +26,12 @@ constexpr double kDegToRad = M_PI / 180.0;
 constexpr double kDefaultOmegaMinFactor = 0.25;
 constexpr double kDefaultOmegaMaxFactor = 4.0;
 
+/// Cosine and sine of one angle.
+struct CosSin {
+    double cos;
+    double sin;
+};
+
 std::pair<double, double> FindPeakOmegaRange(
     const std::vector<seastack::hydro::SeaStatePartition>& partitions) {
     double omega_p_min = std::numeric_limits<double>::max();
@@ -348,11 +354,13 @@ std::vector<WaveComponent> ComponentSampler::BuildFromEtaFile(
     }
 
     Eigen::VectorXd freqs_hz(0);
+    std::vector<int> bins;  // Fourier bin k of each frequency, f = k / (N dt)
     {
         std::vector<double> freq_vec;
         freq_vec.reserve(static_cast<size_t>(nf_full / stride + 1));
         for (int k = k_min; k <= k_max; k += stride) {
             freq_vec.push_back(static_cast<double>(k) * df_natural);
+            bins.push_back(k);
         }
         freqs_hz.resize(static_cast<Eigen::Index>(freq_vec.size()));
         for (Eigen::Index i = 0; i < freqs_hz.size(); ++i) {
@@ -364,18 +372,56 @@ std::vector<WaveComponent> ComponentSampler::BuildFromEtaFile(
     Eigen::VectorXd omegas = 2.0 * M_PI * freqs_hz;
     Eigen::VectorXd wavenumbers = ComputeWaveNumbers(omegas, depth, g);
 
-    // 3. DFT at the (orthogonal) Fourier frequencies.
+    // 3. DFT at the (orthogonal) Fourier frequencies:
+    //   re_k = sum_j eta_j cos(omega_k (t0 + j dt)),  im_k = sum_j eta_j sin(omega_k (t0 + j dt)).
+    //
+    // With omega_k = 2 pi k / (N dt) the angle is omega_k t0 + 2 pi k j / N,
+    // and 2 pi k j / N differs from 2 pi ((k j) mod N) / N by whole turns.
+    // Every cosine and sine needed is therefore one of the N values
+    // cos(2 pi m / N), sin(2 pi m / N), which are tabulated once:
+    //   C_k = sum_j eta_j cos(2 pi m_j / N),  S_k = sum_j eta_j sin(2 pi m_j / N),  m_j = (k j) mod N,
+    // followed by a rotation through the angle omega_k t0:
+    //   re_k = C_k cos(omega_k t0) - S_k sin(omega_k t0)
+    //   im_k = S_k cos(omega_k t0) + C_k sin(omega_k t0)
+    std::vector<CosSin> table(N);
+    for (size_t m = 0; m < N; ++m) {
+        const double angle = 2.0 * M_PI * static_cast<double>(m) / static_cast<double>(N);
+        table[m] = {std::cos(angle), std::sin(angle)};
+    }
+
+    std::vector<double> re_part(static_cast<size_t>(nf_actual));
+    std::vector<double> im_part(static_cast<size_t>(nf_actual));
+#ifdef _OPENMP
+    // One thread sums one frequency, so the result does not depend on the
+    // number of threads. Below this many terms threading costs more than it saves.
+    constexpr double kMinParallelTerms = 1.0e7;
+    const bool parallel = static_cast<double>(N) * static_cast<double>(nf_actual) >= kMinParallelTerms;
+    #pragma omp parallel for schedule(static) if (parallel)
+#endif
+    for (int i = 0; i < nf_actual; ++i) {
+        const size_t step = static_cast<size_t>(bins[static_cast<size_t>(i)]) % N;
+        size_t m = 0;  // (k j) mod N
+        double sum_cos = 0.0, sum_sin = 0.0;
+        for (size_t j = 0; j < N; ++j) {
+            sum_cos += etas[j] * table[m].cos;
+            sum_sin += etas[j] * table[m].sin;
+            m += step;
+            if (m >= N) m -= N;
+        }
+        const double start_angle = omegas[i] * t0;
+        const double cos_start = std::cos(start_angle);
+        const double sin_start = std::sin(start_angle);
+        re_part[static_cast<size_t>(i)] = sum_cos * cos_start - sum_sin * sin_start;
+        im_part[static_cast<size_t>(i)] = sum_sin * cos_start + sum_cos * sin_start;
+    }
+
     std::vector<WaveComponent> components;
     components.reserve(static_cast<size_t>(nf_actual));
 
     for (int i = 0; i < nf_actual; ++i) {
         const double omega = omegas[i];
-        double re = 0.0, im = 0.0;
-        for (size_t j = 0; j < N; ++j) {
-            const double angle = omega * (t0 + static_cast<double>(j) * dt);
-            re += etas[j] * std::cos(angle);
-            im += etas[j] * std::sin(angle);
-        }
+        const double re = re_part[static_cast<size_t>(i)];
+        const double im = im_part[static_cast<size_t>(i)];
         const double amplitude = 2.0 * std::sqrt(re * re + im * im)
                                / static_cast<double>(N);
         const double phase = std::atan2(im, re);

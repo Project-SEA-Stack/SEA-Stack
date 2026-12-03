@@ -23,6 +23,8 @@
 #include <filesystem>
 #include <string>
 
+#include <seastack/adapters/chrono/viz_extractor.h>
+
 #include "five_sa_model_setup.h"
 
 using namespace chrono;
@@ -105,6 +107,9 @@ int main(int argc, char* argv[]) {
         ApplyFiveSaHydroLinearDamping(hydro);
         hydro.AddWaves(waves);
         hydro.SetProfilingEnabled(true);
+
+        // Headless: nothing draws the ram springs, so do not let Chrono rebuild their coils every step.
+        seastack::chrono::RemoveLinkVisualShapes(system);
 
         result.setup_wall_s = timer.StopSeconds();
 

@@ -1435,6 +1435,15 @@ SingleRunResult RunSingleCase(const SingleRunConfig& config) {
         double active_wall_s = 0.0;
 
         if (nogui) {
+            // Nothing draws the Chrono system in a headless run, and the replay
+            // scene above already holds the description of every spring and
+            // cable. Without this, Chrono rebuilds each spring coil every step.
+            const int links_without_shapes = seastack::chrono::RemoveLinkVisualShapes(*system);
+            if (links_without_shapes > 0) {
+                seastack::infra::debug::LogDebug("Headless run: removed the visual shapes of " +
+                                                 std::to_string(links_without_shapes) + " link(s)");
+            }
+
             const double end_time_bound = timing.HeadlessEndTime();
             if (!timing.end_time_explicit) {
                 seastack::infra::cli::LogInfo("simulation.end_time is not set in " + config.simulation_file +
@@ -1864,7 +1873,10 @@ SingleRunResult RunSingleCase(const SingleRunConfig& config) {
 
             if (hydro_forces) {
                 auto hp = hydro_forces->GetProfileStats();
-                double hydro_total = hp.hydrostatics_seconds + hp.radiation_seconds + hp.excitation_seconds;
+                // Everything in the loop that is not a hydrodynamic force component: the Chrono
+                // step itself, PTO and controller callbacks, and progress output.
+                double hydro_total = hp.hydrostatics_seconds + hp.radiation_seconds + hp.excitation_seconds +
+                                     hp.mooring_seconds + hp.other_seconds;
                 double chrono_solver = std::max(0.0, prof_loop_seconds - hydro_total);
 
                 auto loop_pct = [&](double s){ return seastack::infra::FormatNumber(100.0 * (s / std::max(1e-12, prof_loop_seconds)), 1) + "%"; };
@@ -1872,6 +1884,12 @@ SingleRunResult RunSingleCase(const SingleRunConfig& config) {
                 prof_lines.push_back(seastack::infra::cli::CreateAlignedLine("   ⚓", "Hydrostatics", seastack::infra::FormatNumber(hp.hydrostatics_seconds, 4) + " s  (" + loop_pct(hp.hydrostatics_seconds) + ")  [" + std::to_string(hp.hydrostatics_calls) + " calls]"));
                 prof_lines.push_back(seastack::infra::cli::CreateAlignedLine("   💧", "Radiation Damping", seastack::infra::FormatNumber(hp.radiation_seconds, 4) + " s  (" + loop_pct(hp.radiation_seconds) + ")  [" + std::to_string(hp.radiation_calls) + " calls]"));
                 prof_lines.push_back(seastack::infra::cli::CreateAlignedLine("   🌊", "Wave Forces", seastack::infra::FormatNumber(hp.excitation_seconds, 4) + " s  (" + loop_pct(hp.excitation_seconds) + ")  [" + std::to_string(hp.excitation_calls) + " calls]"));
+                if (hp.mooring_calls > 0) {
+                    prof_lines.push_back(seastack::infra::cli::CreateAlignedLine("   🔗", "Mooring", seastack::infra::FormatNumber(hp.mooring_seconds, 4) + " s  (" + loop_pct(hp.mooring_seconds) + ")  [" + std::to_string(hp.mooring_calls) + " calls]"));
+                }
+                if (hp.other_calls > 0) {
+                    prof_lines.push_back(seastack::infra::cli::CreateAlignedLine("   ➕", "Damping + External", seastack::infra::FormatNumber(hp.other_seconds, 4) + " s  (" + loop_pct(hp.other_seconds) + ")  [" + std::to_string(hp.other_calls) + " calls]"));
+                }
             }
 
             if (exporter) {

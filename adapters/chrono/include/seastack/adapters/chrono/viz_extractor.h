@@ -96,4 +96,18 @@ bool IsWaterSurfaceBody(const ::chrono::ChBody& body);
 /// entry is a short description for the user; empty = everything is drawable.
 std::vector<std::string> FindUndrawableItems(const ::chrono::ChSystem& system);
 
+/// Remove the visual shapes of every link in `system`. Returns the number of
+/// links that had shapes.
+///
+/// For runs in which nothing draws the Chrono system (headless runs). Chrono
+/// rebuilds the geometry of every point-to-point shape on a link at each time
+/// step, whether or not it is drawn; a SPRING coil is rebuilt point by point.
+/// Removing the shapes stops that work and does not change the simulation.
+///
+/// Call it after every VizExtractor that should describe these links has been
+/// constructed: an extractor reads a link's SEGMENT or SPRING shape once, to
+/// describe the scene, and afterwards captures only the link's end points and
+/// force. Body shapes are kept; Chrono does not rebuild them.
+int RemoveLinkVisualShapes(::chrono::ChSystem& system);
+
 }  // namespace seastack::chrono

@@ -17,6 +17,63 @@
  * interpolated between BEM headings (see SelectKernelForHeading).
  * Seas with several directions are rejected: use the frequency-domain
  * ExcitationComponent instead.
+ *
+ * Evaluation. With trapezoid weights w_j on the lag grid tau_j and the
+ * start-up ramp r, the force in one degree of freedom is
+ *
+ *   F(t) = sum_j K(tau_j) w_j r(t - tau_j) eta(t - tau_j)            (1)
+ *
+ * For a wave made of components, eta(t) = sum_i A_i cos(phi_i - omega_i t).
+ * Putting this into (1) and summing over the lags first gives, wherever the
+ * ramp is 1,
+ *
+ *   F(t) = sum_i A_i [ C_i cos(theta_i) - S_i sin(theta_i) ],        (2)
+ *   theta_i = phi_i - omega_i t,
+ *   C_i = sum_j K(tau_j) w_j cos(omega_i tau_j),
+ *   S_i = sum_j K(tau_j) w_j sin(omega_i tau_j).
+ *
+ * C_i and S_i do not depend on time and are computed once. (2) is the same
+ * sum as (1) in a different order, not another excitation model, and costs
+ * a few operations per component instead of one per component and lag.
+ *
+ * Start-up. Until t = T_r + (largest lag) some lags look back into the ramp.
+ * At time t the lags fall into three groups (the lag grid increases):
+ *
+ *   t - tau_j >= T_r      r = 1       fully ramped: the first lags
+ *   0 < t - tau_j < T_r   0 < r < 1   ramping
+ *   t - tau_j <= 0        r = 0       no contribution: the last lags
+ *
+ * The fully ramped lags are a sum like (2) over the first lags only. For the
+ * ramping lags, r(t - tau) is a sum of a few products of a function of t and
+ * a function of tau,
+ *
+ *   linear ramp:  r = (t / T_r) 1 - (1 / T_r) tau
+ *   cosine ramp:  r = 0.5 - 0.5 cos(pi t / T_r) cos(pi tau / T_r)
+ *                         - 0.5 sin(pi t / T_r) sin(pi tau / T_r)
+ *
+ * i.e. r(t - tau) = sum_m h_m(t) g_m(tau), so their contribution is
+ *
+ *   sum_m h_m(t) sum_i A_i [ C_i,m cos(theta_i) - S_i,m sin(theta_i) ],
+ *   C_i,m = sum_{j ramping} K(tau_j) w_j g_m(tau_j) cos(omega_i tau_j)   (S_i,m with sin).
+ *
+ * Both are sums over a range of lags. They are taken from partial sums
+ *
+ *   sum_{j < p} K(tau_j) w_j g_m(tau_j) cos(omega_i tau_j)   (and sin)
+ *
+ * stored once at every B-th lag p (B = 16, or larger for large data). A sum
+ * over a range is the difference of two stored partial sums; the fewer than
+ * 2 B lags between the ends of a range and the nearest stored p are summed
+ * directly, as in (1). The result is (1) in another order. Each step then
+ * costs a few operations per component, plus those few lags, in place of one
+ * operation per component and lag.
+ *
+ * A live change of wave height multiplies eta(t - tau_j) by the envelope
+ * e(t - tau_j). Where e has one value over all the lags, the result above is
+ * multiplied by it. While the change is inside the kernel window, each lag
+ * has its own factor and (1) is evaluated directly.
+ *
+ * (1) is also evaluated directly for waves without components (eta table)
+ * and for live period or direction changes.
  *********************************************************************/
 
 #ifndef SEASTACK_HYDRO_FORCE_COMPONENTS_EXCITATION_IRF_COMPONENT_H
@@ -103,6 +160,51 @@ class ExcitationIrfComponent : public IHydroForceComponent {
 
     // Reusable buffer for eta_at_tau to avoid per-timestep allocation
     Eigen::VectorXd eta_at_tau_buffer_;
+
+    // Closed form (2) of the file comment, for component waves. Per body:
+    // closed_form_cos_[b](dof, i) = C_i and closed_form_sin_[b](dof, i) = S_i
+    // of degree of freedom `dof` [N/m], 6 x N_comp.
+    bool has_closed_form_ = false;
+    std::vector<Eigen::MatrixXd> closed_form_cos_;
+    std::vector<Eigen::MatrixXd> closed_form_sin_;
+    // Per step: A_i cos(theta_i), A_i sin(theta_i), the force of each body in
+    // its heading frame, and the ramped elevation r(t - tau_j) eta(t - tau_j)
+    // at the lags that are summed directly.
+    Eigen::ArrayXd phase_buffer_;  // theta_i
+    Eigen::VectorXd amplitude_cos_buffer_, amplitude_sin_buffer_;
+    std::vector<Eigen::Matrix<double, 6, 1>> heading_force_buffer_;
+    Eigen::VectorXd ramped_elevation_buffer_;
+
+    // Start-up (see the file comment): partial sums over the first lags,
+    // stored at every ramp_block_-th lag. Checkpoint c stands at lag
+    // p_c = min(c ramp_block_, number of lags), c = 0 .. ramp_last_checkpoint_.
+    // For body b, ramp function m and checkpoint c, the N_comp x 6 matrices
+    //   RampCosTable(b, m, c)(i, dof) = sum_{j < p_c} K(dof, tau_j) w_j g_m(tau_j) cos(omega_i tau_j)
+    //   RampSinTable(b, m, c)(i, dof) = the same with sin(omega_i tau_j).
+    bool has_ramp_tables_ = false;
+    Eigen::Index ramp_block_ = 0;
+    Eigen::Index ramp_last_checkpoint_ = 0;
+    int ramp_terms_ = 0;  ///< Number of functions g_m: 2 (linear ramp) or 3 (cosine ramp)
+    std::vector<Eigen::MatrixXd> ramp_cos_tables_;
+    std::vector<Eigen::MatrixXd> ramp_sin_tables_;
+
+    /// Compute C_i and S_i. Requires the fast-path tables and an increasing lag grid.
+    void BuildClosedForm();
+    /// Compute the partial sums for the start-up. Requires the closed form.
+    void BuildRampTables();
+    /// Position of the table of (body, ramp function, checkpoint) in ramp_cos_tables_ and ramp_sin_tables_.
+    std::size_t RampTableIndex(int body, int term, Eigen::Index checkpoint) const;
+    /// Add the excitation at `time` from the closed form, multiplied by the
+    /// wave-height factor e [-] that holds at every lag. Returns false, adding
+    /// nothing, when it cannot be used at this time (a ramp shape without
+    /// partial sums, during the start-up).
+    bool ComputeClosedForm(const SystemState& state, double time, double wave_height_factor,
+                           BodyForces& inout_forces);
+    /// Start-up: fill heading_force_buffer_ for lags [0, first_zero), of which
+    /// those from first_ramping on are still ramping.
+    void ComputeRampWindow(double time, Eigen::Index first_ramping, Eigen::Index first_zero);
+    /// Add lags [begin, end) to heading_force_buffer_ by the direct sum (1).
+    void AddLagsDirectly(double time, Eigen::Index begin, Eigen::Index end);
 
     void TryBuildFastPath();
     void ComputeFastPath(double time, Eigen::VectorXd& eta_at_tau) const;

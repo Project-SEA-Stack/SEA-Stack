@@ -199,12 +199,12 @@ Limits:
   incident wave is not disturbed by the body. Slamming, breaking and green
   water are not modelled.
 - Cost scales with mesh vertices times wave components. For the 8064-face
-  IEA sphere mesh: about 0.4 ms per time step in a regular wave
-  (`test_benchmark_sphere_reg_nlfk`), and about 1.6 ms in an irregular sea
+  IEA sphere mesh: about 0.1 ms per time step in a regular wave
+  (`test_benchmark_sphere_reg_nlfk`), and about 1.5 ms in an irregular sea
   with 512 components (`test_benchmark_sphere_irreg_nlfk`; 16-core desktop,
-  12 ms on one thread). The wave evaluation runs in parallel with OpenMP; set
-  `OMP_NUM_THREADS` to limit it. Use the coarsest mesh that resolves the
-  waterline.
+  11 ms on one thread). With more than 8 wave components the wave evaluation
+  runs in parallel with OpenMP; set `OMP_NUM_THREADS` to limit it. Use the
+  coarsest mesh that resolves the waterline.
 
 ## Regular waves: constant-coefficient radiation
 

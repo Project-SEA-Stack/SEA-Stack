@@ -29,8 +29,7 @@ RadiationComponent::RadiationComponent(
       convolution_(std::make_unique<RadiationRirfConvolution>(
           num_bodies, rirf_steps, rirf_time_vector, rirf_width_vector)),
       rirf_time_vector_(rirf_time_vector),
-      rirf_width_vector_(rirf_width_vector),
-      rirf_processed_ready_(false) {
+      rirf_width_vector_(rirf_width_vector) {
     // Require at least one body for radiation damping computation.
     if (num_bodies_ <= 0) {
         throw std::invalid_argument(
@@ -63,39 +62,43 @@ RadiationComponent::RadiationComponent(
     }
 }
 
-void RadiationComponent::EnsureProcessedRIRF() {
-    if (rirf_processed_ready_) {
+void RadiationComponent::EnsureKernel() {
+    if (kernel_ready_) {
         return;
     }
 
     const int steps = static_cast<int>(rirf_time_vector_.size());
+    const int total_dofs = kDofPerBody * num_bodies_;
+    if (file_info_.GetRIRFDims(2) < steps) {
+        throw std::out_of_range("RadiationComponent: the RIRF in the hydro data has " +
+                                std::to_string(file_info_.GetRIRFDims(2)) + " time samples, fewer than the " +
+                                std::to_string(steps) + " requested");
+    }
 
-    auto get_rirf_val = [this](int body, int row_dof, int col, int step) -> double {
+    // Kernel in dimensional units (HydroData applies rho).
+    auto stored_kernel = [this](int body, int row_dof, int col, int step) -> double {
         return file_info_.GetRIRFVal(body, row_dof, col, step);
     };
 
-    rirf_processed_ = ProcessRirfKernels(
-        num_bodies_, steps, rirf_time_vector_, get_rirf_val, kernel_processing_, diagnostics_output_dir_);
-
-    rirf_processed_ready_ = true;
-}
-
-double RadiationComponent::GetRIRFval(int row, int col, int st) {
-    if (row < 0 || row >= kDofPerBody * num_bodies_ || col < 0 || col >= kDofPerBody * num_bodies_ || st < 0 ||
-        st >= file_info_.GetRIRFDims(2)) {
-        throw std::out_of_range("rirfval index out of range in RadiationComponent");
-    }
-
-    int body_index = row / kDofPerBody;
-    int row_dof    = row % kDofPerBody;
-
+    std::vector<Eigen::Tensor<double, 3>> kernel;
     if (kernel_processing_.RequiresProcessing()) {
-        EnsureProcessedRIRF();
-        const auto& tensor = rirf_processed_[body_index];
-        return tensor(row_dof, col, st);
+        kernel = ProcessRirfKernels(num_bodies_, steps, rirf_time_vector_, stored_kernel, kernel_processing_,
+                                    diagnostics_output_dir_);
+    } else {
+        kernel.assign(num_bodies_, Eigen::Tensor<double, 3>(kDofPerBody, total_dofs, steps));
+        for (int body = 0; body < num_bodies_; ++body) {
+            for (int step = 0; step < steps; ++step) {
+                for (int col = 0; col < total_dofs; ++col) {
+                    for (int row_dof = 0; row_dof < kDofPerBody; ++row_dof) {
+                        kernel[body](row_dof, col, step) = stored_kernel(body, row_dof, col, step);
+                    }
+                }
+            }
+        }
     }
 
-    return file_info_.GetRIRFVal(body_index, row_dof, col, st);
+    convolution_->SetKernel(kernel);
+    kernel_ready_ = true;
 }
 
 void RadiationComponent::Compute(const SystemState& state,
@@ -113,9 +116,7 @@ void RadiationComponent::Compute(const SystemState& state,
             std::to_string(num_bodies_) + ", got " + std::to_string(inout_forces.size()) + ")");
     }
 
-    if (kernel_processing_.RequiresProcessing()) {
-        EnsureProcessedRIRF();
-    }
+    EnsureKernel();
 
     // Prepare body velocities for recording (use member buffer), in each
     // body's heading frame (heading_frame.h).
@@ -133,15 +134,7 @@ void RadiationComponent::Compute(const SystemState& state,
     // Record velocities in the convolution module
     convolution_->RecordVelocities(time, body_velocities_buffer_);
 
-    auto get_rirf_val = [this](int row, int col, int step) -> double {
-        return GetRIRFval(row, col, step);
-    };
-
-    const std::vector<Eigen::Tensor<double, 3>>* processed_rirf = 
-        (kernel_processing_.RequiresProcessing() && rirf_processed_ready_) 
-        ? &rirf_processed_ : nullptr;
-
-    std::vector<double> force_flat = convolution_->ComputeForces(get_rirf_val, processed_rirf);
+    const std::vector<double>& force_flat = convolution_->ComputeForces();
 
     // Map flat vector to per-body forces and add to inout_forces.
     // Radiation damping opposes motion, so we SUBTRACT (add with negative sign).

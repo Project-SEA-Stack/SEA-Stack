@@ -17,6 +17,9 @@
 
 #include <seastack/hydro/geometry/submerged_volume.h>
 
+#include "vec3.h"
+
+#include <array>
 #include <cmath>
 #include <sstream>
 #include <stdexcept>
@@ -52,30 +55,24 @@ namespace {
 
 constexpr double kVolumeEpsilon = 1.0e-15;
 
+// Points are Vec3 (plain doubles, see vec3.h) in the loop over the faces.
+
 // Signed volume of the tetrahedron formed by triangle (a,b,c) and the origin.
-inline double SignedTetVolume(const Eigen::Vector3d& a,
-                              const Eigen::Vector3d& b,
-                              const Eigen::Vector3d& c) {
-    return a.dot(b.cross(c)) / 6.0;
+inline double SignedTetVolume(const Vec3& a, const Vec3& b, const Vec3& c) {
+    return Dot(a, Cross(b, c)) / 6.0;
 }
 
 // Accumulate a triangle's contribution to volume and first moment.
-inline void AccumulateTriangle(const Eigen::Vector3d& a,
-                               const Eigen::Vector3d& b,
-                               const Eigen::Vector3d& c,
-                               double& volume,
-                               Eigen::Vector3d& moment) {
-    double v = SignedTetVolume(a, b, c);
+inline void AccumulateTriangle(const Vec3& a, const Vec3& b, const Vec3& c, double& volume, Vec3& moment) {
+    const double v = SignedTetVolume(a, b, c);
     volume += v;
     // Centroid of the tetrahedron (origin, a, b, c) is (a+b+c)/4
     moment += v * (a + b + c) / 4.0;
 }
 
 // Linearly interpolate between two points at a given z-level.
-inline Eigen::Vector3d LerpAtZ(const Eigen::Vector3d& below,
-                                const Eigen::Vector3d& above,
-                                double z) {
-    double t = (z - below.z()) / (above.z() - below.z());
+inline Vec3 LerpAtZ(const Vec3& below, const Vec3& above, double z) {
+    const double t = (z - below.z) / (above.z - below.z);
     return below + t * (above - below);
 }
 
@@ -89,30 +86,27 @@ SubmergedVolumeResult MeshSubmergedVolume::Compute(
     const Eigen::Affine3d& body_to_world,
     double waterplane_z) const {
 
-    const int nv = mesh_.num_vertices();
     const int nf = mesh_.num_faces();
 
-    // Transform all vertices to world frame
-    Eigen::MatrixXd world_verts(nv, 3);
-    for (int i = 0; i < nv; ++i) {
-        Eigen::Vector3d v = mesh_.vertices.row(i).transpose();
-        world_verts.row(i) = (body_to_world * v).transpose();
-    }
+    // Transform all vertices to world frame, one vertex per column
+    Eigen::Matrix3Xd world_verts;
+    mesh_.TransformVertices(body_to_world, world_verts);
 
     double total_volume = 0.0;
-    Eigen::Vector3d total_moment = Eigen::Vector3d::Zero();
+    Vec3 total_moment;
 
     // Collect waterplane intersection edges for cap polygon
-    std::vector<std::pair<Eigen::Vector3d, Eigen::Vector3d>> cap_edges;
+    std::vector<std::pair<Vec3, Vec3>> cap_edges;
+    cap_edges.reserve(256);
 
     for (int f = 0; f < nf; ++f) {
-        const Eigen::Vector3d v0 = world_verts.row(mesh_.faces(f, 0));
-        const Eigen::Vector3d v1 = world_verts.row(mesh_.faces(f, 1));
-        const Eigen::Vector3d v2 = world_verts.row(mesh_.faces(f, 2));
+        const Vec3 v0 = Column(world_verts, mesh_.faces(f, 0));
+        const Vec3 v1 = Column(world_verts, mesh_.faces(f, 1));
+        const Vec3 v2 = Column(world_verts, mesh_.faces(f, 2));
 
-        const bool b0 = v0.z() <= waterplane_z;
-        const bool b1 = v1.z() <= waterplane_z;
-        const bool b2 = v2.z() <= waterplane_z;
+        const bool b0 = v0.z <= waterplane_z;
+        const bool b1 = v1.z <= waterplane_z;
+        const bool b2 = v2.z <= waterplane_z;
 
         const int below_count = static_cast<int>(b0) + static_cast<int>(b1) + static_cast<int>(b2);
 
@@ -132,33 +126,34 @@ SubmergedVolumeResult MeshSubmergedVolume::Compute(
         // We iterate the three edges; when an edge crosses the waterplane,
         // we compute the intersection point.
 
-        const Eigen::Vector3d* verts[3] = {&v0, &v1, &v2};
+        const Vec3* verts[3] = {&v0, &v1, &v2};
         const bool below[3] = {b0, b1, b2};
 
-        std::vector<Eigen::Vector3d> submerged_poly;
+        std::array<Vec3, 4> submerged_poly;  // a clipped triangle has at most 4 submerged points
+        int poly_size = 0;
         // Waterline segment of this face, taken in the face's own winding
         // order: it runs from the point where the boundary leaves the water
         // (below -> above) to the point where it re-enters (above -> below).
         // The order must not depend on which vertex happens to be first.
-        Eigen::Vector3d clip_exit, clip_entry;
+        Vec3 clip_exit, clip_entry;
         bool has_exit = false;
         bool has_entry = false;
 
         for (int e = 0; e < 3; ++e) {
             int next = (e + 1) % 3;
-            const Eigen::Vector3d& va = *verts[e];
-            const Eigen::Vector3d& vb = *verts[next];
+            const Vec3& va = *verts[e];
+            const Vec3& vb = *verts[next];
 
             if (below[e]) {
-                submerged_poly.push_back(va);
+                submerged_poly[poly_size++] = va;
             }
 
             // Check if edge crosses waterplane
             if (below[e] != below[next]) {
-                const Eigen::Vector3d& lo = below[e] ? va : vb;
-                const Eigen::Vector3d& hi = below[e] ? vb : va;
-                Eigen::Vector3d ip = LerpAtZ(lo, hi, waterplane_z);
-                submerged_poly.push_back(ip);
+                const Vec3& lo = below[e] ? va : vb;
+                const Vec3& hi = below[e] ? vb : va;
+                const Vec3 ip = LerpAtZ(lo, hi, waterplane_z);
+                submerged_poly[poly_size++] = ip;
 
                 if (below[e]) {
                     clip_exit = ip;
@@ -171,7 +166,7 @@ SubmergedVolumeResult MeshSubmergedVolume::Compute(
         }
 
         // Fan-triangulate the submerged polygon and accumulate
-        for (size_t i = 1; i + 1 < submerged_poly.size(); ++i) {
+        for (int i = 1; i + 1 < poly_size; ++i) {
             AccumulateTriangle(submerged_poly[0], submerged_poly[i],
                                submerged_poly[i + 1],
                                total_volume, total_moment);
@@ -187,14 +182,14 @@ SubmergedVolumeResult MeshSubmergedVolume::Compute(
     // The cap is a planar polygon at z = waterplane_z formed by the clipping
     // edges. We fan-triangulate from the centroid of all clipping points.
     if (!cap_edges.empty()) {
-        Eigen::Vector3d cap_centroid = Eigen::Vector3d::Zero();
+        Vec3 cap_centroid;
         int cap_point_count = 0;
         for (const auto& [a, b] : cap_edges) {
             cap_centroid += a + b;
             cap_point_count += 2;
         }
-        cap_centroid /= static_cast<double>(cap_point_count);
-        cap_centroid.z() = waterplane_z;
+        cap_centroid = cap_centroid / static_cast<double>(cap_point_count);
+        cap_centroid.z = waterplane_z;
 
         // Each clipping edge forms a cap triangle with the centroid.
         // Winding: cap normal should point upward (+z) to close the volume
@@ -212,7 +207,7 @@ SubmergedVolumeResult MeshSubmergedVolume::Compute(
         result.centroid = Eigen::Vector3d::Zero();
     } else {
         result.volume = total_volume;
-        result.centroid = total_moment / total_volume;
+        result.centroid = ToEigen(total_moment / total_volume);
     }
 
     return result;

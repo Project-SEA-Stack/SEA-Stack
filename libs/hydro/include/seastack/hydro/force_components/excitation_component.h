@@ -8,6 +8,30 @@
  *
  * This component owns the interpolated excitation transfer function data,
  * separating excitation force responsibility from the wave kinematic model.
+ *
+ * Evaluation. With Re_i and Im_i the columns of the transfer function data
+ * and theta_i = phi_i - omega_i t, the force in a body's heading frame is
+ *
+ *   F(t) = sum_i A_i [ Re_i cos(theta_i) - Im_i sin(theta_i) ]        (1)
+ *
+ * Components with the same frequency are added together once, when the
+ * component is built. Using
+ *
+ *   cos(theta_i) = cos(phi_i) cos(omega_i t) + sin(phi_i) sin(omega_i t)
+ *   sin(theta_i) = sin(phi_i) cos(omega_i t) - cos(phi_i) sin(omega_i t)
+ *
+ * (1) becomes a sum over the distinct frequencies omega_m:
+ *
+ *   F(t) = sum_m [ P_m cos(omega_m t) + Q_m sin(omega_m t) ]          (2)
+ *   P_m = sum_{i: omega_i = omega_m} A_i [ Re_i cos(phi_i) - Im_i sin(phi_i) ]
+ *   Q_m = sum_{i: omega_i = omega_m} A_i [ Re_i sin(phi_i) + Im_i cos(phi_i) ]
+ *
+ * (2) is (1) with its terms in another order. A sea with directional
+ * spreading has n_omega x n_theta components but only n_omega frequencies,
+ * so (2) needs n_theta times fewer cosines and sines per time step.
+ *
+ * (1) is evaluated term by term during and after a live change of wave
+ * period or direction, when each component has its own time-varying weight.
  *********************************************************************/
 
 #ifndef SEASTACK_HYDRO_FORCE_COMPONENTS_EXCITATION_COMPONENT_H
@@ -87,6 +111,21 @@ class ExcitationComponent : public IHydroForceComponent {
     std::shared_ptr<const WaveBase> wave_;
     TransferFunction transfer_;
     Eigen::VectorXd weights_;  ///< Layer weight of each component [-] (work buffer)
+
+    // Sum over distinct frequencies, (2) of the file comment. Per body:
+    // frequency_cos_[b] holds P_m and frequency_sin_[b] holds Q_m as columns
+    // (6 x M) [N or N m].
+    bool has_frequency_sums_ = false;
+    Eigen::ArrayXd distinct_omegas_;  ///< omega_m [rad/s]
+    std::vector<Eigen::MatrixXd> frequency_cos_;
+    std::vector<Eigen::MatrixXd> frequency_sin_;
+    Eigen::ArrayXd omega_t_;                     ///< omega_m t [rad] (work buffer)
+    Eigen::VectorXd cos_omega_t_, sin_omega_t_;  ///< work buffers
+
+    /// Group the components by frequency and compute P_m and Q_m.
+    void BuildFrequencySums();
+    /// Add the excitation at `time` from (2).
+    void ComputeFromFrequencySums(const SystemState& state, double time, BodyForces& inout_forces);
 
     /// Append TF data for components the wave gained since the last call.
     void AddNewWaveComponents();

@@ -119,6 +119,22 @@ if(TARGET seastack_hydro_io)
         "SEASTACK_TEST_RM3_H5_FILE=\"${_seastack_test_rm3_h5}\""
         "SEASTACK_TEST_SPHERE_H5_FILE=\"${CMAKE_SOURCE_DIR}/data/demos/run_seastack/iea_sphere/assets/hydroData/sphere.h5\"")
     set_tests_properties(test_radiation_ss_reporting PROPERTIES LABELS "unit;chrono-free")
+
+    # RadiationComponent on the bundled sphere and RM3 kernels against a direct sum
+    build_unit_test(test_radiation_component)
+    target_link_libraries(test_radiation_component PRIVATE SEAStack::HydroIO)
+    target_compile_definitions(test_radiation_component PRIVATE
+        "SEASTACK_TEST_RM3_H5_FILE=\"${_seastack_test_rm3_h5}\""
+        "SEASTACK_TEST_SPHERE_H5_FILE=\"${CMAKE_SOURCE_DIR}/data/demos/run_seastack/iea_sphere/assets/hydroData/sphere.h5\"")
+    set_tests_properties(test_radiation_component PROPERTIES LABELS "unit;chrono-free")
+
+    # ExcitationIrfComponent (closed form and ramp correction) against a direct sum, RM3 and OSWEC data
+    build_unit_test(test_excitation_irf_closed_form)
+    target_link_libraries(test_excitation_irf_closed_form PRIVATE SEAStack::HydroIO)
+    target_compile_definitions(test_excitation_irf_closed_form PRIVATE
+        "SEASTACK_TEST_RM3_H5_FILE=\"${_seastack_test_rm3_h5}\""
+        "SEASTACK_TEST_OSWEC_H5_FILE=\"${CMAKE_SOURCE_DIR}/data/demos/run_seastack/oswec/assets/hydroData/oswec.h5\"")
+    set_tests_properties(test_excitation_irf_closed_form PROPERTIES LABELS "unit;chrono-free")
 else()
     message(STATUS "Skipping test_directional_waves (requires SEASTACK_ENABLE_HYDRO_IO)")
 endif()
@@ -479,10 +495,30 @@ build_unit_test(test_ramp_and_rirf_truncation)
 target_link_libraries(test_ramp_and_rirf_truncation PRIVATE SEAStack::Hydro)
 set_tests_properties(test_ramp_and_rirf_truncation PROPERTIES LABELS "unit;chrono-free")
 
+# Radiation convolution against a direct evaluation of its quadrature (Chrono-free, HDF5-free)
+build_unit_test(test_radiation_rirf_convolution)
+target_link_libraries(test_radiation_rirf_convolution PRIVATE SEAStack::Hydro)
+set_tests_properties(test_radiation_rirf_convolution PROPERTIES LABELS "unit;chrono-free")
+
 # Runtime wave amplitude envelope (live wave height) and FD excitation scaling (Chrono-free)
 build_unit_test(test_amplitude_envelope)
 target_link_libraries(test_amplitude_envelope PRIVATE SEAStack::Hydro)
 set_tests_properties(test_amplitude_envelope PROPERTIES LABELS "unit;chrono-free")
+
+# Frequency-domain excitation summed per distinct frequency against a term-by-term sum (Chrono-free)
+build_unit_test(test_excitation_frequency_sums)
+target_link_libraries(test_excitation_frequency_sums PRIVATE SEAStack::Hydro)
+set_tests_properties(test_excitation_frequency_sums PROPERTIES LABELS "unit;chrono-free")
+
+# Wave components from an elevation record against a direct Fourier transform (Chrono-free)
+build_unit_test(test_eta_file_components)
+target_link_libraries(test_eta_file_components PRIVATE SEAStack::Hydro)
+set_tests_properties(test_eta_file_components PROPERTIES LABELS "unit;chrono-free")
+
+# Incident elevation series at the origin against the sum over wave components (Chrono-free)
+build_unit_test(test_elevation_time_series)
+target_link_libraries(test_elevation_time_series PRIVATE SEAStack::Hydro)
+set_tests_properties(test_elevation_time_series PROPERTIES LABELS "unit;chrono-free")
 
 # Live wave period / direction: guardrails, crossfade, FD excitation (Chrono-free)
 build_unit_test(test_sea_state_change)

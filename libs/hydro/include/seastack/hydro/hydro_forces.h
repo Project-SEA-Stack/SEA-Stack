@@ -34,11 +34,16 @@ struct HydroForcesProfileStats {
     int radiation_calls         = 0;
     int excitation_calls        = 0;
     int mooring_calls           = 0;
-    
+    /// Linear / quadratic damping and external force components.
+    double other_seconds        = 0.0;
+    int other_calls             = 0;
+
     /// Reset all counters to zero
     void Reset() {
         hydrostatics_seconds = radiation_seconds = excitation_seconds = mooring_seconds = 0.0;
         hydrostatics_calls = radiation_calls = excitation_calls = mooring_calls = 0;
+        other_seconds = 0.0;
+        other_calls = 0;
     }
 };
 
