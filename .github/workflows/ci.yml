@@ -213,11 +213,14 @@ jobs:
             echo "CMAKE_BUILD_PARALLEL_LEVEL=3"
           } >> "${GITHUB_ENV}"
 
-      # pytest runs tests/unit/python/test_demo_features.py, which is skipped without it.
+      # tests/unit/python/test_demo_features.py runs under pytest and tests the
+      # demo feature tools, which need MHKiT. It reports itself as skipped when
+      # pytest is missing or when pytest skips any of its tests.
       - name: Install Python packages
         run: |
           python3 -m pip install --requirement tests/regression/run_seastack/requirements.txt
           python3 -m pip install pytest
+          python3 -m pip install --requirement data/demos/run_seastack/features/requirements.txt
 
       - name: Record the environment
         run: |
@@ -236,7 +239,7 @@ jobs:
           echo "ninja $(ninja --version)"
           c++ --version | head -n 1
           python3 --version
-          python3 -m pip list --format=freeze | grep -i -E '^(numpy|h5py|pyyaml|matplotlib|pytest)=='
+          python3 -m pip list --format=freeze | grep -i -E '^(numpy|h5py|pyyaml|matplotlib|pytest|mhkit|scipy|pandas|ruamel\.yaml)=='
           echo "OMP_NUM_THREADS=${OMP_NUM_THREADS} CTEST_JOBS=${CTEST_JOBS} FULL_SUITES=${FULL_SUITES}"
           echo "CMAKE_PREFIX_PATH=${CMAKE_PREFIX_PATH:-}"
           git log -1 --format='Source: %H %s'
@@ -626,12 +629,16 @@ jobs:
           path: ${{ steps.deps.outputs.archives }}
           key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
 
-      # pytest runs tests/unit/python/test_demo_features.py, which is skipped without it.
+      # tests/unit/python/test_demo_features.py runs under pytest and tests the
+      # demo feature tools, which need MHKiT. It reports itself as skipped when
+      # pytest is missing or when pytest skips any of its tests.
       - name: Install Python packages
         run: |
           python -m pip install --requirement tests/regression/run_seastack/requirements.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pip install pytest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install --requirement data/demos/run_seastack/features/requirements.txt
 
       - name: Record the environment
         run: |
@@ -644,7 +651,7 @@ jobs:
           "ninja $(ninja --version)"
           "MSVC tools $env:VCToolsVersion"
           python --version
-          python -m pip list --format=freeze | Select-String -Pattern '^(numpy|h5py|pyyaml|matplotlib|pytest)==' | ForEach-Object { $_.Line }
+          python -m pip list --format=freeze | Select-String -Pattern '^(numpy|h5py|pyyaml|matplotlib|pytest|mhkit|scipy|pandas|ruamel\.yaml)==' | ForEach-Object { $_.Line }
           "OMP_NUM_THREADS=$env:OMP_NUM_THREADS CTEST_JOBS=$env:CTEST_JOBS FULL_SUITES=$env:FULL_SUITES"
           git log -1 --format='Source: %H %s'
 

@@ -425,8 +425,8 @@ if(TARGET seastack_external)
     endif()
 endif()
 
-# Demo feature tools (h5_reader.py, MHKiT_writer.py). Writer tests skip
-# without MHKiT; exit code 77 = pytest not installed.
+# Demo feature tools (h5_reader.py, MHKiT_writer.py). Exit code 77 = pytest
+# not installed, or pytest skipped a test (the writer tests without MHKiT).
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_FOUND)
     add_test(NAME test_sampled_history
