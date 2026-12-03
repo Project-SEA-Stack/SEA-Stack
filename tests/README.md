@@ -73,6 +73,7 @@ The Chrono job also runs the **full suites** (verification, comparison, long reg
 - **Benchmarks do not fail the run.** Timings on shared runners are for information only.
 - **Results:** each job uploads its JUnit reports and logs. The page of a workflow run shows each report's table of checks against limits for every platform.
 - **PDF reports:** the artifact `test-reports` holds the reports of all three platforms as PDF, in the folders `linux`, `macos` and `windows`, with the figures resampled to 150 dpi for reading on screen. The regression reports are in every run; the verification and comparison reports come with the full suites. The Chrono jobs write the reports as Markdown, and a final job converts them on Linux, where pandoc and LaTeX are installed.
+- **Jobs that GitHub does not start:** GitHub cancels a job when no hosted runner picks it up, which happens now and then on macOS; the run then fails although no test failed. A second workflow ([`.github/workflows/retry-unstarted-jobs.yml`](../.github/workflows/retry-unstarted-jobs.yml)) re-runs the failed jobs of such a run, up to three attempts in total, when `scripts/ci/unstarted_jobs.py` finds that the only jobs that did not pass were never started. A job that ran and failed is not repeated automatically. A run whose job is still unstarted after the last attempt stays failed; use "Re-run failed jobs" on the run page.
 - **Not covered:** the VSG GUI build and the release packages.
 
 ## Test-only environment variables
