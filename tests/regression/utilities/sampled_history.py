@@ -79,6 +79,18 @@ def validate_grid(history, *, samples, columns, first_time, interval):
         raise ValueError(f"Sample {i + 1}: expected {expected[i]:g} s, got {history[i, 0]:g} s")
 
 
+def every_nth_sample(times, values, stride):
+    """Samples 0, stride, 2 stride, ... of a history, for a reference that holds every stride-th sample.
+
+    Nothing is interpolated: validate_same_times() then requires each selected
+    time to be a reference time, and the same number of samples.
+    """
+    if int(stride) != stride or stride < 1:
+        raise ValueError(f"Sample stride must be a whole number >= 1, got {stride}")
+    stride = int(stride)
+    return np.asarray(times)[::stride], np.asarray(values)[::stride]
+
+
 def validate_same_times(reference_times, result_times):
     """Deterministic regression: the result has the reference's samples, at the same times."""
     reference_times = np.asarray(reference_times, dtype=float).reshape(-1)

@@ -12,7 +12,7 @@ import unittest
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "regression" / "utilities"))
-from sampled_history import channel_errors, validate_grid
+from sampled_history import channel_errors, every_nth_sample, validate_grid, validate_same_times
 
 
 class SampledHistoryTest(unittest.TestCase):
@@ -72,6 +72,31 @@ class SampledHistoryTest(unittest.TestCase):
             invalid[20, column] = value
             with self.assertRaises(ValueError):
                 validate_grid(invalid, **contract)
+
+    def test_reference_with_every_nth_sample(self):
+        # A run of 1001 samples and a reference that holds every 10th of them.
+        run_times = 0.01 * np.arange(1001)
+        run_values = np.sin(run_times)
+        reference_times = run_times[::10].copy()
+        times, values = every_nth_sample(run_times, run_values, 10)
+        validate_same_times(reference_times, times)
+        np.testing.assert_array_equal(values, run_values[::10])  # the run's own samples, not interpolated
+        # Stride 1 leaves the run as it is.
+        times, values = every_nth_sample(run_times, run_values, 1)
+        np.testing.assert_array_equal(times, run_times)
+        np.testing.assert_array_equal(values, run_values)
+        # A trailing part of the run shorter than one stride is not in the reference.
+        times, _ = every_nth_sample(run_times[:997], run_values[:997], 10)
+        validate_same_times(reference_times[:100], times)
+        # A different stride, a different time step or a shifted run is not the reference's grid.
+        for wrong_times, stride in ((run_times, 5), (run_times, 20), (0.5 * run_times, 10), (run_times[1:], 10)):
+            with self.subTest(stride=stride, first=wrong_times[0], step=wrong_times[1] - wrong_times[0]):
+                times, _ = every_nth_sample(wrong_times, np.zeros_like(wrong_times), stride)
+                with self.assertRaises(ValueError):
+                    validate_same_times(reference_times, times)
+        for invalid in (0, -2, 2.5):
+            with self.assertRaises(ValueError):
+                every_nth_sample(run_times, run_values, invalid)
 
 
 if __name__ == "__main__":

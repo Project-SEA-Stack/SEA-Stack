@@ -353,6 +353,14 @@ jobs:
           python3 tests/regression/run_seastack/run_tests.py --all --quiet
           --exe build/bin/Release/run_seastack
 
+      # Demo cases outside the packaged check, against the reduced references
+      # under tests/regression/run_seastack/extended.
+      - name: Run the extended demo cases against their references
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && env.FULL_SUITES == 'true' }}
+        run: >
+          python3 tests/regression/run_seastack/run_tests.py --extended --quiet
+          --exe build/bin/Release/run_seastack
+
       # Wall-clock timings on shared runners are for information only, so this
       # step does not fail the job.
       - name: Run the benchmarks
@@ -760,6 +768,14 @@ jobs:
         if: ${{ !cancelled() && steps.build.conclusion == 'success' && env.FULL_SUITES == 'true' }}
         run: >
           python tests/regression/run_seastack/run_tests.py --all --quiet
+          --exe build/bin/Release/run_seastack.exe
+
+      # Demo cases outside the packaged check, against the reduced references
+      # under tests/regression/run_seastack/extended.
+      - name: Run the extended demo cases against their references
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && env.FULL_SUITES == 'true' }}
+        run: >
+          python tests/regression/run_seastack/run_tests.py --extended --quiet
           --exe build/bin/Release/run_seastack.exe
 
       # Wall-clock timings on shared runners are for information only, so this

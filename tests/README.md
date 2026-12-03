@@ -66,7 +66,7 @@ GitHub Actions builds and tests SEA-Stack on Linux, macOS and Windows ([`.github
 | Chrono-free | `--no-chrono --external` / `-NoChrono -External` | `chrono-free` label and the downstream-consumer check |
 | Chrono | Headless Chrono 10.0.0 built by `scripts/unix/build_chrono.sh` or `scripts/windows/build_chrono.ps1`, with MoorDyn, external modules and demos; no VSG | `unit`, `regression` and `external` labels |
 
-The Chrono job also runs the **full suites** (verification, comparison, long regression, the demo cases through `run_tests.py --all`, and the benchmarks) every night on `dev`, on a manual run of the workflow, and on a pull request that carries the label `full-tests`.
+The Chrono job also runs the **full suites** (verification, comparison, long regression, the demo cases through `run_tests.py --all` and `--extended`, and the benchmarks) every night on `dev`, on a manual run of the workflow, and on a pull request that carries the label `full-tests`.
 
 - **Threads:** two tests run at a time, each with `OMP_NUM_THREADS=2`.
 - **Skipped tests fail the run.** CTest exits with 0 when a test returns its skip code, for example when a Python package is missing; `scripts/ci/check_ctest_junit.py` reads the JUnit report of each suite and fails unless every test ran and passed. The suite scripts write that report with `--junit FILE` (Unix) or `-Junit FILE` (Windows).
