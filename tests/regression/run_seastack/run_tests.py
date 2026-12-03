@@ -95,11 +95,35 @@ def _add_utility_paths() -> None:
 
 _add_utility_paths()
 from comparison_verdict import ComparisonInputError, Verdict, history  # noqa: E402
-from sampled_history import validate_same_times  # noqa: E402
+from sampled_history import every_nth_sample, validate_same_times  # noqa: E402
+
+# Demo cases compared in the source tree only (--extended). Their references and
+# signal adapters are kept beside this script, under extended/<model>/, and are
+# not part of the release package. A reference holds the body motions alone, at
+# about this interval [s], so that it stays small (see extended/README.md).
+EXTENDED_DIR = THIS / "extended"
+EXTENDED_REFERENCE_INTERVAL = 0.1
+if EXTENDED_DIR.is_dir():
+	sys.path.insert(0, str(EXTENDED_DIR))
+	from motion_signals import CASE_SIGNALS, KNOWN_PLATFORM_DIFFERENCES, body_motions  # noqa: E402
+else:
+	CASE_SIGNALS = {}
+	KNOWN_PLATFORM_DIFFERENCES = {}
+
+
+def known_difference(case: str) -> str:
+	"""Why `case` is run but not judged on this platform, or "" when it is judged."""
+	return KNOWN_PLATFORM_DIFFERENCES.get(sys.platform, {}).get(case, "")
+EXTENDED_CASES = [tuple(name.split("/")) for name in CASE_SIGNALS]
+# Root attribute of a reference that holds every Nth sample of a run.
+STRIDE_ATTRIBUTE = "reference_sample_stride"
 
 
 def find_ref(model: str, test_type: str) -> Path:
-	"""The case's reference results file: expected/baseline.h5, or the only *.h5 in expected/."""
+	"""The case's reference results file: expected/baseline.h5, or the only *.h5 in expected/.
+
+	An extended case has its reference at extended/<model>/<case>/baseline.h5.
+	"""
 	expected_dir = DEMOS_DIR / model / test_type / "expected"
 	baseline = expected_dir / "baseline.h5"
 	if baseline.is_file():
@@ -107,6 +131,9 @@ def find_ref(model: str, test_type: str) -> Path:
 	candidates = sorted(expected_dir.glob("*.h5")) if expected_dir.is_dir() else []
 	if len(candidates) == 1:
 		return candidates[0]
+	extended = EXTENDED_DIR / model / test_type / "baseline.h5"
+	if not candidates and extended.is_file():
+		return extended
 	if not candidates:
 		raise ComparisonInputError(f"no reference results file under {expected_dir}; a run is not compared with itself")
 	raise ComparisonInputError(f"several reference files under {expected_dir} "
@@ -119,6 +146,59 @@ def _single_output_h5(model: str, test_type: str) -> Path:
 	if len(outputs) != 1:
 		raise ComparisonInputError(f"expected one results.*.h5 under outputs/ after the run, found {len(outputs)}")
 	return outputs[0]
+
+
+def reference_stride(ref: Path) -> int:
+	"""1 for a reference with every sample of its run; N for one that holds every Nth sample."""
+	import h5py
+	with h5py.File(ref, "r") as f:
+		stride = f.attrs.get(STRIDE_ATTRIBUTE, 1)
+	if int(stride) != stride or stride < 1:
+		raise ComparisonInputError(f"{ref}: {STRIDE_ATTRIBUTE} is {stride}; expected a whole number >= 1")
+	return int(stride)
+
+
+def write_reduced_reference(results_h5: Path, dest: Path, interval: float) -> int:
+	"""Write the body motions of a results file, at about `interval` seconds, as a reference.
+
+	Keeps /results/time/time and the position and orientation_xyz of every body,
+	under their original paths, so the signal adapters read the reference as
+	they read a results file. Every Nth sample is kept, N = interval / time
+	step rounded to a whole number; the values are the run's own (float64, not
+	interpolated). Returns N.
+	"""
+	import h5py
+	with h5py.File(results_h5, "r") as src:
+		time = np.asarray(src["/results/time/time"][:], dtype=float).reshape(-1)
+		if time.size < 2:
+			raise ComparisonInputError(f"{results_h5}: {time.size} sample(s); a history needs at least two")
+		step = float(time[1] - time[0])
+		stride = max(1, int(round(interval / step)))
+		dest.parent.mkdir(parents=True, exist_ok=True)
+		with h5py.File(dest, "w") as dst:
+			packing = dict(compression="gzip", compression_opts=9, shuffle=True)
+			out = dst.create_dataset("/results/time/time", data=time[::stride], **packing)
+			out.attrs["units"] = "s"
+			bodies = src["/results/model/bodies"]
+			for body in bodies:
+				for field in ("position", "orientation_xyz"):
+					key = f"/results/model/bodies/{body}/{field}"
+					if key in src:
+						dst.create_dataset(key, data=np.asarray(src[key][:], dtype=float)[::stride], **packing)
+			# Where the reference came from, without paths of the machine that made it.
+			dst.attrs[STRIDE_ATTRIBUTE] = stride
+			dst.attrs["time_step_s"] = step
+			dst.attrs["run_samples"] = time.size
+			dst.attrs["contents"] = "time and body motions of one run_seastack results file, every Nth sample"
+			meta = src.get("/meta")
+			if meta is not None and "build_version" in meta.attrs:
+				dst.attrs["build_version"] = meta.attrs["build_version"]
+			config = src.get("/meta/config")
+			if config is not None:
+				for name in ("sha256", "model_yaml.sha256", "simulation_yaml.sha256", "hydro_yaml.sha256"):
+					if name in config.attrs:
+						dst.attrs[f"input_{name}"] = config.attrs[name]
+	return stride
 
 
 def _load_adapter(model: str):
@@ -148,7 +228,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from rms_metric import DEFAULT_TOLERANCE, rms_relative_error  # noqa: E402
 
 
-def compare_signals(verdict, sim_signals: dict, ref_signals: dict, tol: float) -> list:
+def compare_signals(verdict, sim_signals: dict, ref_signals: dict, tol: float, stride: int = 1,
+		judged: bool = True) -> list:
 	"""Deterministic regression of a run's signals against the reference's.
 
 	Both are name -> (time, values, label). The run must have at least one
@@ -157,6 +238,13 @@ def compare_signals(verdict, sim_signals: dict, ref_signals: dict, tol: float) -
 	finite values. Each RMS relative error is a required comparison against
 	`tol`. Records every result in `verdict`; returns (name, t, y_ref, y_sim,
 	label) for the signals compared.
+
+	With `stride` N > 1 the reference holds every Nth sample of a run, and
+	every Nth sample of this run is compared with it.
+
+	With `judged` False (a known difference on this platform) each error is
+	printed and recorded but is not a required comparison. The signals, their
+	labels and their sample times must still match the reference.
 	"""
 	if not sim_signals:
 		raise ComparisonInputError("the signal adapter returned no signals")
@@ -176,6 +264,7 @@ def compare_signals(verdict, sim_signals: dict, ref_signals: dict, tol: float) -
 		try:
 			t_sim, y_sim = history(t_sim, y_sim, f"{name} (run)")
 			t_ref, y_ref = history(t_ref, y_ref, f"{name} (reference)")
+			t_sim, y_sim = every_nth_sample(t_sim, y_sim, stride)
 			validate_same_times(t_ref, t_sim)
 			if t_ref.size < 2:
 				raise ValueError(f"{t_ref.size} sample(s); a history needs at least two")
@@ -183,8 +272,12 @@ def compare_signals(verdict, sim_signals: dict, ref_signals: dict, tol: float) -
 			verdict.fail(f"{name}: {error}")
 			continue
 		rms_rel = rms_relative_error(y_ref, y_sim)
-		ok = verdict.compare(f"{name} RMSrel", rms_rel, max_value=tol)
-		print(f"{'PASS' if ok else 'FAIL'} | {name} | N={len(t_sim)} | RMSrel={rms_rel:.3e} | tol={tol:g}")
+		if judged:
+			ok = verdict.compare(f"{name} RMSrel", rms_rel, max_value=tol)
+			print(f"{'PASS' if ok else 'FAIL'} | {name} | N={len(t_sim)} | RMSrel={rms_rel:.3e} | tol={tol:g}")
+		else:
+			verdict.info(f"{name} RMSrel", rms_rel)
+			print(f"INFO | {name} | N={len(t_sim)} | RMSrel={rms_rel:.3e} | tol={tol:g} | not judged on this platform")
 		compared.append((name, t_sim, y_ref, y_sim, y_label))
 	return compared
 
@@ -197,11 +290,18 @@ def run_case(exe: str, model: str, test_type: str, tol: float, update_baseline: 
 	reference must have the same signals with the same labels, and every history
 	and metric must be finite. A missing setup, run, reference, adapter or signal
 	is FAIL, never a skip.
+
+	A case with a known difference on this platform (known_difference) is run
+	and checked in the same way, but its errors are reported without deciding
+	the result.
 	"""
 	case = f"{model}/{test_type}"
 	case_dir = DEMOS_DIR / model / test_type
 	outputs_dir = case_dir / "outputs"
-	verdict = Verdict(case, outputs_dir / "comparison.status.json")
+	reason = "" if update_baseline else known_difference(case)
+	verdict = Verdict(case, outputs_dir / "comparison.status.json", informational=bool(reason))
+	if reason:
+		verdict.note(f"not judged on this platform: {reason}")
 	inputs_setup = case_dir / f"{model}_{test_type}.setup.yaml"
 	if not inputs_setup.is_file():
 		print(f"FAIL | {case} | missing setup {inputs_setup}", file=sys.stderr)
@@ -229,19 +329,31 @@ def run_case(exe: str, model: str, test_type: str, tol: float, update_baseline: 
 	try:
 		outputs_h5 = _single_output_h5(model, test_type)
 		if update_baseline:
-			dest = case_dir / "expected" / "baseline.h5"
-			dest.parent.mkdir(parents=True, exist_ok=True)
-			shutil.copy2(outputs_h5, dest)
-			print(f"BASELINE | {case} | wrote {dest}", file=sys.stderr)
+			if (model, test_type) in EXTENDED_CASES:
+				dest = EXTENDED_DIR / model / test_type / "baseline.h5"
+				kept = write_reduced_reference(outputs_h5, dest, EXTENDED_REFERENCE_INTERVAL)
+				print(f"BASELINE | {case} | wrote {dest} (body motions, every {kept} sample(s))", file=sys.stderr)
+			else:
+				dest = case_dir / "expected" / "baseline.h5"
+				dest.parent.mkdir(parents=True, exist_ok=True)
+				shutil.copy2(outputs_h5, dest)
+				print(f"BASELINE | {case} | wrote {dest}", file=sys.stderr)
 			# The run becomes the reference; comparing it with itself would prove nothing.
 			baseline = Verdict(case, outputs_dir / "comparison.status.json", informational=True)
 			baseline.note(f"baseline written to {dest}; not compared")
 			return baseline.finish()
 		ref = find_ref(model, test_type)
-		adapter = _load_adapter(model)
-		sim_signals = _signals(adapter, outputs_h5)
-		ref_signals = _signals(adapter, ref)
-		for name, t, y_ref, y_sim, y_label in compare_signals(verdict, sim_signals, ref_signals, tol):
+		if (model, test_type) in EXTENDED_CASES:
+			selection = CASE_SIGNALS[case]
+			sim_signals = body_motions(outputs_h5, selection)
+			ref_signals = body_motions(ref, selection)
+		else:
+			adapter = _load_adapter(model)
+			sim_signals = _signals(adapter, outputs_h5)
+			ref_signals = _signals(adapter, ref)
+		stride = reference_stride(ref)
+		for name, t, y_ref, y_sim, y_label in compare_signals(verdict, sim_signals, ref_signals, tol, stride,
+				judged=not reason):
 			plots.append((name, t, y_ref, y_sim, y_label, ref, outputs_h5))
 	except (ComparisonInputError, ValueError, KeyError, OSError) as error:
 		print(f"FAIL | {case} | {error}", file=sys.stderr)
@@ -279,6 +391,10 @@ def main() -> int:
 	parser.add_argument("--all", action="store_true", help="Run all known tests")
 	parser.add_argument("--all-tests", dest="all", action="store_true", help="Alias for --all")
 	parser.add_argument("--all_tests", dest="all", action="store_true", help="Alias for --all")
+	parser.add_argument("--extended", action="store_true",
+		help="Run the demo cases compared in the source tree only: " + ", ".join(f"{m}/{c}" for m, c in EXTENDED_CASES))
+	parser.add_argument("--case", action="append", default=[], metavar="MODEL/CASE",
+		help="Run one of the --extended cases (repeatable)")
 	parser.add_argument("--sphere-decay", action="store_true", help="Run IEA sphere decay")
 	parser.add_argument("--sphere-decay-ss", action="store_true", help="Run IEA sphere decay (state-space)")
 	parser.add_argument("--sphere-irregular-ss", action="store_true", help="Run IEA sphere irregular waves (state-space)")
@@ -343,7 +459,18 @@ def main() -> int:
 			("rm3", "decay_nl"),
 			("f3of", "decay_dt3"),
 		])
-	else:
+	if args.extended or args.case:
+		if not EXTENDED_DIR.is_dir():
+			print(f"--extended and --case need the references under {EXTENDED_DIR}, "
+				"which are in the source tree and not in the release package.", file=sys.stderr)
+			return 2
+		for name in args.case:
+			if tuple(name.split("/")) not in EXTENDED_CASES:
+				print(f"--case {name}: not one of {', '.join(f'{m}/{c}' for m, c in EXTENDED_CASES)}", file=sys.stderr)
+				return 2
+		selections.extend(case for case in EXTENDED_CASES
+			if args.extended or "/".join(case) in args.case)
+	if not args.all:
 		if args.sphere_decay:
 			selections.append(("iea_sphere", "decay"))
 		if args.sphere_decay_ss:
@@ -400,14 +527,18 @@ def main() -> int:
 	for model, test_type in selections:
 		if run_case(args.exe, model, test_type, args.tol, args.update_baseline, args.quiet, args.show, args.gui) != 0:
 			failed.append(f"{model}/{test_type}")
-	done = len(selections) - len(failed)
+	# Cases run but not judged on this platform are neither passed nor failed.
+	not_judged = [] if args.update_baseline else [
+		f"{m}/{c}" for m, c in selections if known_difference(f"{m}/{c}") and f"{m}/{c}" not in failed]
+	done = len(selections) - len(failed) - len(not_judged)
 	if args.update_baseline:
 		# Baselines written are not comparisons; they are not counted as passed.
 		print(f"{done} of {len(selections)} baseline(s) written, not compared" +
 			(f"; failed: {', '.join(failed)}" if failed else ""))
 	else:
-		print(f"{done} of {len(selections)} case(s) passed" +
-			(f"; failed: {', '.join(failed)}" if failed else ""))
+		print(f"{done} of {len(selections) - len(not_judged)} case(s) passed" +
+			(f"; failed: {', '.join(failed)}" if failed else "") +
+			(f"; run but not judged on this platform: {', '.join(not_judged)}" if not_judged else ""))
 	return 1 if failed else 0
 
 

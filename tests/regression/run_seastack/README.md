@@ -94,7 +94,15 @@ pinned references when the solver or wave settings change).
 A case fails when it has no reference under `expected/`, when its reference
 lacks one of the case's signals, or when its signal adapter raises an error;
 a run is never compared with itself. `--rm3-regular` has no packaged
-reference and therefore fails until one is added.
+reference; in a source checkout it uses the one under `extended/` (below).
+
+### Extended cases (source checkout only)
+
+`--extended` runs eight further demo cases (5SA spreading and bimodal, Wigley,
+trimaran, RM3 regular waves, OSWEC with the built-in power take-off) against
+small references kept beside the runner, and `--case <model>/<case>` runs one
+of them. They are not part of the release package. See
+[extended/README.md](extended/README.md).
 
 ## Requirements
 
