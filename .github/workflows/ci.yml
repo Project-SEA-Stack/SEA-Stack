@@ -74,8 +74,11 @@ jobs:
         with:
           python-version: '3.12'
 
+      # Normally under two minutes. The limit stops a hung installation from
+      # holding the job until the job's own time limit.
       - name: Install system packages (Linux)
         if: ${{ runner.os == 'Linux' }}
+        timeout-minutes: 10
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
@@ -194,8 +197,11 @@ jobs:
         with:
           python-version: '3.12'
 
+      # Normally under two minutes. The limit stops a hung installation from
+      # holding the job until the job's own time limit.
       - name: Install system packages (Linux)
         if: ${{ runner.os == 'Linux' }}
+        timeout-minutes: 10
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
@@ -213,11 +219,14 @@ jobs:
             echo "CMAKE_BUILD_PARALLEL_LEVEL=3"
           } >> "${GITHUB_ENV}"
 
-      # pytest runs tests/unit/python/test_demo_features.py, which is skipped without it.
+      # tests/unit/python/test_demo_features.py runs under pytest and tests the
+      # demo feature tools, which need MHKiT. It reports itself as skipped when
+      # pytest is missing or when pytest skips any of its tests.
       - name: Install Python packages
         run: |
           python3 -m pip install --requirement tests/regression/run_seastack/requirements.txt
           python3 -m pip install pytest
+          python3 -m pip install --requirement data/demos/run_seastack/features/requirements.txt
 
       - name: Record the environment
         run: |
@@ -236,7 +245,7 @@ jobs:
           echo "ninja $(ninja --version)"
           c++ --version | head -n 1
           python3 --version
-          python3 -m pip list --format=freeze | grep -i -E '^(numpy|h5py|pyyaml|matplotlib|pytest)=='
+          python3 -m pip list --format=freeze | grep -i -E '^(numpy|h5py|pyyaml|matplotlib|pytest|mhkit|scipy|pandas|ruamel\.yaml)=='
           echo "OMP_NUM_THREADS=${OMP_NUM_THREADS} CTEST_JOBS=${CTEST_JOBS} FULL_SUITES=${FULL_SUITES}"
           echo "CMAKE_PREFIX_PATH=${CMAKE_PREFIX_PATH:-}"
           git log -1 --format='Source: %H %s'
@@ -626,12 +635,16 @@ jobs:
           path: ${{ steps.deps.outputs.archives }}
           key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
 
-      # pytest runs tests/unit/python/test_demo_features.py, which is skipped without it.
+      # tests/unit/python/test_demo_features.py runs under pytest and tests the
+      # demo feature tools, which need MHKiT. It reports itself as skipped when
+      # pytest is missing or when pytest skips any of its tests.
       - name: Install Python packages
         run: |
           python -m pip install --requirement tests/regression/run_seastack/requirements.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pip install pytest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install --requirement data/demos/run_seastack/features/requirements.txt
 
       - name: Record the environment
         run: |
@@ -644,7 +657,7 @@ jobs:
           "ninja $(ninja --version)"
           "MSVC tools $env:VCToolsVersion"
           python --version
-          python -m pip list --format=freeze | Select-String -Pattern '^(numpy|h5py|pyyaml|matplotlib|pytest)==' | ForEach-Object { $_.Line }
+          python -m pip list --format=freeze | Select-String -Pattern '^(numpy|h5py|pyyaml|matplotlib|pytest|mhkit|scipy|pandas|ruamel\.yaml)==' | ForEach-Object { $_.Line }
           "OMP_NUM_THREADS=$env:OMP_NUM_THREADS CTEST_JOBS=$env:CTEST_JOBS FULL_SUITES=$env:FULL_SUITES"
           git log -1 --format='Source: %H %s'
 
@@ -863,7 +876,10 @@ jobs:
           ref: ${{ env.CHECKOUT_REF }}
           persist-credentials: false
 
+      # Normally under two minutes. The limit stops a hung installation from
+      # holding the job until the job's own time limit.
       - name: Install pandoc, LaTeX and Ghostscript
+        timeout-minutes: 10
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
@@ -924,13 +940,13 @@ jobs:
           retention-days: 30
           overwrite: true
 
-      # The sources are deleted only when both Chrono jobs passed. Otherwise a
-      # re-run of a failed or unstarted job runs this job again, which then
+      # The sources are deleted only when the steps above succeeded and both
+      # Chrono jobs passed. Otherwise a re-run of this job or of a Chrono job
       # needs the sources of every platform; they expire after one day.
       # Best effort: a pull request from a fork gets a read-only token, and the
       # artifacts then expire after one day instead.
       - name: Delete the converted report sources
-        if: ${{ always() && needs.chrono.result == 'success' && needs.chrono-windows.result == 'success' }}
+        if: ${{ success() && needs.chrono.result == 'success' && needs.chrono-windows.result == 'success' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

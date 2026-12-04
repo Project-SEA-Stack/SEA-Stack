@@ -5,8 +5,9 @@ MHKiT_writer.py: NDBC / spectrum-file to hydro YAML writer (needs mhkit,
                  ruamel.yaml, PyYAML). Its tests are skipped when MHKiT is
                  not installed; nothing here downloads NDBC data.
 
-Run with pytest, or as a script (CTest): exit code 77 means pytest is
-missing and the test is skipped.
+Run with pytest, or as a script (CTest). As a script, exit code 77 means that
+pytest is missing or that pytest skipped at least one test; CTest then reports
+the test as skipped, not as passed.
 
 Analytic references:
   - Significant wave height Hm0 = 4 * sqrt(m0), m0 = integral S(f) df.
@@ -294,5 +295,23 @@ def test_writer_spectrum_file_end_to_end(writer, tmp_path):
     assert list((case / "outputs").glob("results*.h5")), "run_seastack wrote no results file"
 
 
+class _SkipRecorder:
+    """pytest plugin: collects the tests that were skipped."""
+
+    def __init__(self):
+        self.skipped = []
+
+    def pytest_runtest_logreport(self, report):
+        if report.skipped:
+            self.skipped.append(report.nodeid)
+
+
 if __name__ == "__main__":
-    sys.exit(pytest.main([__file__, "-q", "-rs"]))
+    recorder = _SkipRecorder()
+    status = pytest.main([__file__, "-q", "-rs"], plugins=[recorder])
+    if status == 0 and recorder.skipped:
+        # A run that left tests out must not count as passed: report it to
+        # CTest as skipped (SKIP_RETURN_CODE).
+        print(f"{len(recorder.skipped)} test(s) skipped; reporting test_demo_features as skipped")
+        sys.exit(77)
+    sys.exit(status)
