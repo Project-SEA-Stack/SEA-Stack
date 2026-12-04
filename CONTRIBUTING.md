@@ -5,7 +5,7 @@ explains how to report issues, propose changes, and contribute code.
 
 ## Reporting bugs
 
-Open a [GitHub Issue](https://github.com/Project-SEA-Stack/sea-stack/issues)
+Open a [GitHub Issue](https://github.com/Project-SEA-Stack/SEA-Stack/issues)
 with:
 
 - A clear description of the problem
