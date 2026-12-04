@@ -329,8 +329,14 @@ void CLILogger::ShowBanner() {
     Log(LogLevel::Success, "│    ███████║███████╗██║  ██║      ███████║   ██║   ██║  ██║╚██████╗██║  ██╗    │", LogColor::BrightCyan);
     Log(LogLevel::Success, "│    ╚══════╝╚══════╝╚═╝  ╚═╝      ╚══════╝   ╚═╝   ╚═╝  ╚═╝ ╚═════╝╚═╝  ╚═╝    │", LogColor::BrightCyan);   
     Log(LogLevel::Success, "│                                                                               │", LogColor::BrightCyan);
-    Log(LogLevel::Success, "│    Version        : 1.0.0                                                     │", LogColor::Gray);
-    Log(LogLevel::Success, "│    Status         : Beta                                                      │", LogColor::Gray);
+    {
+        // The version comes from the build (version.h), so it cannot go stale.
+        std::string row = "│    Version        : " + std::string(SEASTACK_VERSION_FULL);
+        while (GetVisibleWidth(row) < 80) {
+            row += ' ';
+        }
+        Log(LogLevel::Success, row + "│", LogColor::Gray);
+    }
     Log(LogLevel::Success, "│    Author         : SEA-Stack Development Team                                │", LogColor::Gray);
     Log(LogLevel::Success, "│    Maintainer     : David Ogden                                               │", LogColor::Gray);
     Log(LogLevel::Success, "│    License        : MIT                                                       │", LogColor::Gray);
