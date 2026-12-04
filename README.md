@@ -74,19 +74,22 @@ bin\run_seastack.exe --replay demos\rm3\mooring\outputs\results.irregular.h5
 
 ## Why SEA-Stack
 
-- **See what the model is doing.** The viewer draws the solver's own forces on every body, colours mooring lines by
-  tension, plots motions and loads, and records the run so you can scrub back through it or replay a results file
-  later. Change the sea state or the PTO damping while it runs, then export those changes and rerun them headless.
-- **Fast enough to explore a design space.** Ten minutes of irregular sea for the RM3 point absorber simulates in
-  under half a minute on a desktop workstation. A sea-state sweep, a power matrix and an annual-energy estimate are
-  one command: `run_seastack --campaign`.
-- **No C++ needed to use it.** Models, sea states and runs are YAML files; results are HDF5. Power take-offs and
-  controllers can be written in Python and coupled to a running simulation.
-- **Physics you can check.** Linear potential-flow hydrodynamics from BEM data, nonlinear hydrostatics and
-  Froude-Krylov forces, compared against WEC-Sim, ProteusDS, InWave and other codes in an automated verification
-  suite. An input that cannot be used as written stops the run with a message naming the file and the setting.
-- **Built to be taken apart.** The hydrodynamics, PTO and control libraries do not depend on the multibody solver.
-  Use them on their own, or link them to another backend.
+- **Model a wide range of systems.** Project Chrono on the back end handles any arrangement of bodies, joints,
+  moorings and flexible (FEA) members.
+- **Built for design exploration.** Script mesh generation, BEM and time-domain runs end to end, and sweep sea
+  states with `run_seastack --campaign`.
+- **Fast.** Linear cases run about 10 to 90 times faster than real time on a four-core machine, and sweeps run in
+  parallel.
+- **Free and open source.** MIT licence: no fees, no licence server, and you can modify it as you wish.
+- **Plain-text inputs.** Models and runs are YAML files: easy to read, compare and script, and to edit by hand or
+  with AI agents.
+- **A viewer that explains the model.** Watch forces, mooring tensions and body trails as the simulation runs.
+- **Python for PTO and control.** Write a power take-off or a controller in Python and couple it to a running
+  simulation.
+- **Verified and tested.** Checked against WEC-Sim, ProteusDS and InWave; every change is tested on Windows, macOS
+  and Linux.
+- **Coming next: multi-fidelity.** Coupling to CFD and SPH solvers, to check potential-flow results against
+  higher-fidelity methods.
 
 ## What you can model
 
@@ -122,13 +125,6 @@ bin\run_seastack.exe --replay demos\rm3\mooring\outputs\results.irregular.h5
 ### Results and testing
 - HDF5 results with the inputs, settings and their SHA-256 digests recorded in the file
 - Unit, regression, verification, comparison and benchmark suites, with PDF reports of the comparisons
-
-## New in v1.2: scientific correctness and reliability
-
-v1.2 adds no new physics. It corrects defects that could give wrong results or report a failed run as a success,
-stops a run before the first step when an input cannot be used as written, and makes the tests fail when a
-comparison cannot be made. If you have results from v1.1 or earlier, the
-[release notes](docs/build/RELEASE_NOTES_v1.2.0.md) list the conditions under which they should be reassessed.
 
 ## Building from source
 
