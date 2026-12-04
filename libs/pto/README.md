@@ -58,6 +58,12 @@ Not modelled: relief valves and pressure limits, cylinder end stops,
 cavitation (a chamber pressure is held at zero and the time is reported),
 line losses, heat exchange of the accumulator gas.
 
+Verification. The chamber model is compared with the WEC-Sim PTO-Sim case
+`RM3_cHydraulic_PTO` in the verification suite (`rm3_hydraulic_pto_wecsim`).
+[data/verification/rm3_hydraulic_pto_wecsim/README.md](../../data/verification/rm3_hydraulic_pto_wecsim/README.md)
+describes the case, its parameter sets, and why the values that match WEC-Sim
+are not library defaults.
+
 ## Interface
 
 ```cpp

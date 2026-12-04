@@ -87,6 +87,7 @@ Broader code-to-code comparisons. Tolerances are wider than regression.
 | `oswec_decay_wecsim` | oswec | `test_oswec_decay_wecsim` | `test_verification_oswec_decay_wecsim` / `..._verification` | WEC-Sim | Pitch decay |
 | `oswec_rao_sweep` | oswec | `test_oswec_reg_waves_full` | `test_verification_oswec_rao_sweep_regression_data` then `test_verification_oswec_rao_sweep_verification` | SEA-Stack reference (16 conditions) | RAO |
 | `rm3_decay_wecsim` | rm3 | — | — | WEC-Sim | (not registered in current CMake) |
+| `rm3_hydraulic_pto_wecsim` | rm3 | `test_rm3_hydraulic_pto_wecsim` | `test_verification_rm3_hydraulic_pto_wecsim` / `..._verification` | WEC-Sim PTO-Sim (`RM3_cHydraulic_PTO`) | Hydraulic PTO with the chamber bridge: open-loop replay of the WEC-Sim motion, and coupled regular wave (PTO force, accumulator pressures, absorbed power, motions) |
 | `f3of_decay_multicode` | f3of | `test_f3of_decay_multicode` | `test_verification_f3of_decay_multicode` / `..._verification` | INW, WSM, WDN, PDS | 4 DOF decay |
 
 ## Internal Method Comparison Tests

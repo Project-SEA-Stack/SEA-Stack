@@ -37,6 +37,7 @@ VERIFICATION_TEST_GROUPS = (
     "oswec_rao_sweep",
     "f3of_decay_multicode",
     "rm3_mooring",
+    "rm3_hydraulic_pto_wecsim",
 )
 
 # Section titles for groups whose generated name is not descriptive enough.

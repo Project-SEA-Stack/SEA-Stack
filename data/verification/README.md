@@ -27,6 +27,7 @@ Each verification case follows this layout:
 | `oswec_decay_wecsim/` | OSWEC | WEC-Sim | Normalized |
 | `oswec_rao_sweep/` | OSWEC | WEC-Sim | Normalized |
 | `rm3_decay_wecsim/` | RM3 | WEC-Sim | Normalized (data only; not registered in CTest) |
+| `rm3_hydraulic_pto_wecsim/` | RM3 with hydraulic PTO | WEC-Sim (PTO-Sim) | Normalized |
 | `f3of_decay_multicode/` | F3OF | INW, WSM, WDN, PDS, HydroChrono | Normalized |
 
 ## Canonical conventions
