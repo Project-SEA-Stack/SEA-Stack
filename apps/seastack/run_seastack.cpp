@@ -27,7 +27,7 @@ namespace {
 
 static void PrintBanner() noexcept { seastack::infra::cli::ShowBanner(); }
 
-static void PrintVersion() noexcept { seastack::infra::cli::LogInfo(std::string(SEASTACK_NAME) + " version " + SEASTACK_VERSION_FULL); }
+static void PrintVersion() noexcept { seastack::infra::cli::LogInfo(std::string("SEA-Stack version ") + SEASTACK_VERSION_FULL); }
 
 static void PrintInfo() noexcept { seastack::infra::cli::ShowBanner(); }
 
@@ -261,7 +261,7 @@ int main(int argc, char* argv[]) {
     for (int i = 1; i < argc; i++) {
         std::string arg = argv[i];
         if (arg == "--help" || arg == "-h") {
-            PrintHelp(argv[0]);
+            PrintHelp("run_seastack");
             seastack::infra::Shutdown();
             return 0;
         } else if (arg == "--version" || arg == "-v") {
@@ -283,7 +283,7 @@ int main(int argc, char* argv[]) {
     if (argc == 1) {
         seastack::infra::cli::LogError("ERROR: Input directory or setup file is required");
         seastack::infra::cli::ShowEmptyLine();
-        seastack::infra::cli::LogInfo(std::string("Usage: ") + argv[0] + " [options] <input_directory_or_setup_file>");
+        seastack::infra::cli::LogInfo("Usage: run_seastack [options] <input_directory_or_setup_file>");
         seastack::infra::cli::LogInfo("Use --help for more information.");
         seastack::infra::Shutdown();
         return 1;
@@ -371,7 +371,7 @@ int main(int argc, char* argv[]) {
     if (args.input_directory.empty()) {
         seastack::infra::cli::LogError("ERROR: Input directory or setup file is required");
         seastack::infra::cli::ShowEmptyLine();
-        seastack::infra::cli::LogInfo(std::string("Usage: ") + argv[0] + " [options] <input_directory_or_setup_file>");
+        seastack::infra::cli::LogInfo("Usage: run_seastack [options] <input_directory_or_setup_file>");
         seastack::infra::cli::LogInfo("Use --help for more information.");
         seastack::infra::Shutdown();
         return 1;

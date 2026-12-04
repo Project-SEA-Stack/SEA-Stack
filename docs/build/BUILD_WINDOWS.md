@@ -19,8 +19,8 @@ Step-by-step guide for building SEA-Stack from source on Windows.
 ## 1. Clone the repository
 
 ```powershell
-git clone --recursive https://github.com/Project-SEA-Stack/sea-stack.git
-cd sea-stack
+git clone --recursive https://github.com/Project-SEA-Stack/SEA-Stack.git
+cd SEA-Stack
 ```
 
 If you already cloned without `--recursive`, run this from the **repository root** (the folder that contains `.gitmodules`—for a standalone SEA-Stack clone, that is the same directory you `cd` into after `git clone`):
