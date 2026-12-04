@@ -110,6 +110,7 @@ Compare SEA-Stack methods against each other. No external reference data.
 | `test_compare_nlfk_variants_sphere_decay` | `test_comparison_sphere_compare_nlfk_variants_sphere_decay` | NL FK C7: still-water decay; both NL FK pressure models bit-identical, and within 1e-6 m of nonlinear hydrostatics |
 | `test_compare_nlfk_float_rm3_reg` | `test_comparison_rm3_compare_nlfk_float_rm3_reg` | NL FK C5: RM3 with NL FK on the float only (plate linear), steepness 0.0005; both bodies within 1% / 1 deg of all linear |
 | `test_compare_linear_vs_hydraulic_pto_rm3_irreg` | `test_comparison_rm3_compare_linear_vs_hydraulic_pto_rm3_irreg` | LinearPTO vs hydraulic PTO |
+| `test_compare_ideal_vs_realistic_hydraulic_pto_rm3_irreg` | `test_comparison_rm3_compare_ideal_vs_realistic_hydraulic_pto_rm3_irreg` | Context only (INFO, no limits): the harness `v1` (ideal rectifier + make-up, not a closed circuit, not physical) and `realistic` (chamber bridge, closed, not validated) hydraulic PTO sets on RM3 in the same irregular waves; plots, a table and labels in the report; not compared with WEC-Sim |
 | `test_compare_radiation_methods_rm3_reg` | `test_comparison_rm3_compare_radiation_methods_rm3_reg` | RIRF vs state space vs constant coefficients, two-body heave in regular waves, against the coupled 2x2 frequency-domain solution (CC must be within 1% / 1 deg, power 2%) |
 | `test_validate_rm3_mesh_topology` | `test_comparison_rm3_validate_rm3_mesh_topology` | Mesh topology validation |
 | `compare_interp_polar_vs_cartesian_sphere_reg` | — | (planned; not in current CMake) |
