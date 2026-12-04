@@ -7,6 +7,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/Project-SEA-Stack/SEA-Stack/actions/workflows/ci.yml"><img src="https://github.com/Project-SEA-Stack/SEA-Stack/actions/workflows/ci.yml/badge.svg?branch=main" alt="Continuous integration status on main"/></a>
   <img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"/>
   <img src="https://img.shields.io/badge/version-1.2.0-blue" alt="Version 1.2.0"/>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Windows, macOS and Linux"/>
@@ -165,6 +166,11 @@ Detailed walkthroughs (toolchains, optional modules, packaging, troubleshooting,
 ## Project status
 
 SEA-Stack is under active development. The current release is v1.2.0, with packages for Windows, macOS and Linux. It provides the modular core, the workflows and demos described above, and the test suites that check them. Multi-fidelity capabilities and coupling to higher-fidelity methods are planned as the platform evolves.
+
+## Citing SEA-Stack
+
+To cite SEA-Stack, use **Cite this repository** on the GitHub page, or the metadata in
+[`CITATION.cff`](CITATION.cff). Please give the version you used.
 
 ## License
 

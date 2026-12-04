@@ -1,0 +1,26 @@
+# Citation metadata for SEA-Stack (Citation File Format, https://citation-file-format.github.io).
+# Update "version" and "date-released" with every release (docs/build/RELEASE_CHECKLIST.md).
+cff-version: 1.2.0
+message: "If you use SEA-Stack in your work, please cite it using the metadata in this file."
+type: software
+title: "SEA-Stack"
+abstract: >-
+  Open-source time-domain simulation software for wave energy converters and
+  other offshore and marine energy systems: linear potential-flow
+  hydrodynamics, multibody dynamics through Project Chrono, moorings, power
+  take-off and control.
+authors:
+  - name: "Simocean Ltd."
+  - name: "The National Laboratory of the Rockies (NLR)"
+version: "1.2.0"
+date-released: "2026-11-30"
+license: MIT
+repository-code: "https://github.com/Project-SEA-Stack/SEA-Stack"
+url: "https://github.com/Project-SEA-Stack/SEA-Stack"
+keywords:
+  - wave energy
+  - marine energy
+  - offshore engineering
+  - hydrodynamics
+  - multibody dynamics
+  - time-domain simulation

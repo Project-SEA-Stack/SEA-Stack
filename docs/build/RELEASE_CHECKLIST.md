@@ -12,6 +12,7 @@ Keep Windows, macOS and Linux in sync before tagging.
    - [`CMakeLists.txt`](../../CMakeLists.txt) — `project(VERSION X.Y.Z)` and
      `SEASTACK_VERSION_SUFFIX` (e.g. `"-rc.1"`, or `""` for a release)
    - [`README.md`](../../README.md) — badge + “current release” prose
+   - [`CITATION.cff`](../../CITATION.cff) — `version` and `date-released`
    - [`TECHNICAL_OVERVIEW.md`](../../TECHNICAL_OVERVIEW.md) — version header and body mentions
    - [`scripts/windows/stage_release_reports.ps1`](../../scripts/windows/stage_release_reports.ps1) — usage examples (`-Version v…`)
 3. Commit: `Bump version to vX.Y.Z-rc.1`.

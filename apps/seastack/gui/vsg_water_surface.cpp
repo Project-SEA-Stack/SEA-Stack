@@ -749,8 +749,8 @@ void AnimatedWaterSurface::Update(const std::shared_ptr<seastack::hydro::WaveBas
     // point and then copying to the soup, we avoid redundant wave calculations.
     //
     // For irregular sea states with ~1000 frequency components:
-    //   - Without optimization: ~24,000 � 1000 = 24M trig operations/frame
-    //   - With optimization:     ~4,000 � 1000 = 4M trig operations/frame
+    //   - Without optimization: ~24,000 x 1000 = 24M trig operations/frame
+    //   - With optimization:     ~4,000 x 1000 = 4M trig operations/frame
     // -------------------------------------------------------------------------
     std::vector<float> grid_eta(orig_verts.size(), 0.0f);
 
