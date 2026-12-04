@@ -74,8 +74,11 @@ jobs:
         with:
           python-version: '3.12'
 
+      # Normally under two minutes. The limit stops a hung installation from
+      # holding the job until the job's own time limit.
       - name: Install system packages (Linux)
         if: ${{ runner.os == 'Linux' }}
+        timeout-minutes: 10
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
@@ -194,8 +197,11 @@ jobs:
         with:
           python-version: '3.12'
 
+      # Normally under two minutes. The limit stops a hung installation from
+      # holding the job until the job's own time limit.
       - name: Install system packages (Linux)
         if: ${{ runner.os == 'Linux' }}
+        timeout-minutes: 10
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
@@ -870,7 +876,10 @@ jobs:
           ref: ${{ env.CHECKOUT_REF }}
           persist-credentials: false
 
+      # Normally under two minutes. The limit stops a hung installation from
+      # holding the job until the job's own time limit.
       - name: Install pandoc, LaTeX and Ghostscript
+        timeout-minutes: 10
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
@@ -931,13 +940,13 @@ jobs:
           retention-days: 30
           overwrite: true
 
-      # The sources are deleted only when both Chrono jobs passed. Otherwise a
-      # re-run of a failed or unstarted job runs this job again, which then
+      # The sources are deleted only when the steps above succeeded and both
+      # Chrono jobs passed. Otherwise a re-run of this job or of a Chrono job
       # needs the sources of every platform; they expire after one day.
       # Best effort: a pull request from a fork gets a read-only token, and the
       # artifacts then expire after one day instead.
       - name: Delete the converted report sources
-        if: ${{ always() && needs.chrono.result == 'success' && needs.chrono-windows.result == 'success' }}
+        if: ${{ success() && needs.chrono.result == 'success' && needs.chrono-windows.result == 'success' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
