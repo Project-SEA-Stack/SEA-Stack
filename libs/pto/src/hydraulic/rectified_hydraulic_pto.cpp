@@ -278,8 +278,9 @@ void RectifiedHydraulicPTO::AdvanceState(double piston_velocity,
         // 4. Accumulator volume updates
         double motor_fraction = 1.0;  // delivered / requested motor flow
         if (limit_policy_ == AccumulatorLimitPolicy::kIdealMakeUp) {
-            // Independent, clamped updates (v1). What the clamps add or
-            // remove is recorded; the states are those of v1.
+            // Independent, clamped updates (open circuit). What the clamps add
+            // or remove is recorded; the states are those of the original
+            // ideal-rectifier update.
             double dv_hp = (q_rect - q_motor) * dt_sub;
             double dv_lp = (q_motor - q_rect) * dt_sub;
             AddWithMakeUp(hp_accumulator_, dv_hp, hp_makeup_volume_);

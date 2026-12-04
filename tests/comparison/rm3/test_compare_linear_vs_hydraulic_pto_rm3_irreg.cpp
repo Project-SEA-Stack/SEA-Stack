@@ -208,11 +208,14 @@ static RunResultHydraulic run_hydraulic_pto(
                           ChFramed(ChVector3d(0, 0, -21.29)));
     system.AddLink(prismatic);
 
-    // Hydraulic PTO parameters — tuned for ideal-rectification v1 model.
+    // Hydraulic PTO parameters — tuned for the ideal-rectification model with
+    // ideal make-up (the circuit this test was written for). Pinned explicitly:
+    // the library default is now ideal rectifier + conserve volume. This is not
+    // a closed circuit (oil is created or removed at accumulator bounds).
     // The ideal model sends ALL cylinder flow to HP (no chamber-pressure
     // gating), so accumulators and motor must be sized larger than PTO-Sim
     // defaults to maintain a reasonable pressure differential.
-    seastack::pto::RectifiedHydraulicPTOParams pto_params{};
+    auto pto_params = seastack::pto::IdealRectifierMakeUpParams();
     pto_params.cylinder.piston_area = 0.0378;
 
     pto_params.hp_accumulator.total_volume       = 0.05;

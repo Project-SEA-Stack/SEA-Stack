@@ -11,11 +11,14 @@
 //   constrained to heave (WEC-Sim "Translational" constraint to the seabed frame).
 //
 // PTO parameter sets (--config, see rm3_hydraulic_pto_wecsim_configs.h):
-//   v1         (default) the ideal-rectifier model with the values above. Against
+//   v1         (default) the ideal-rectifier model with the values above, set
+//              explicitly as ideal rectifier + ideal make-up (not the library
+//              default, which is ideal rectifier + conserve volume). Against
 //              the WEC-Sim case it has no cylinder chamber pressure states or oil
 //              compressibility, ideal smoothed rectification instead of four
 //              orifice check valves, and accumulators that start empty with
-//              limits acting as an ideal make-up supply.
+//              limits acting as an ideal make-up supply. Not a closed circuit
+//              and not physical: the negative control.
 //   matched    compressible chambers (35 m oil columns), orifice check valves and
 //              accumulators with an oil reserve, as the WEC-Sim case.
 //   realistic  the chamber model with the values of a buildable device.
@@ -96,6 +99,8 @@ struct Settings {
     bool plate_heave_only = true;
     double float_mass = 0.0, plate_mass = 0.0;
     std::string config;  // PTO parameter set
+    // Placeholder: replaced as a whole by the named set in ReadOptions()
+    // (rm3_hydraulic::ReadPtoSettings), bridge model and limit policy included.
     seastack::pto::RectifiedHydraulicPTOParams pto{};
     seastack::control::PIControllerParams controller{};
 };

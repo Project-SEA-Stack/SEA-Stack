@@ -48,7 +48,7 @@ shrinks chamber A). `A`: piston area. `beta`: bulk modulus.
 - Accumulator with oil volume `V_oil` in a shell `V_0` precharged to `p_0`:
   `p = p_0 (V_0 / (V_0 - V_oil))^gamma`, `V_oil` bounded to `[0, 0.99 V_0]` and
   starting at `initial_oil_volume`.
-- Ideal rectifier (v1, the library default), for comparison: no chamber
+- Ideal rectifier (the library default bridge model), for comparison: no chamber
   states, `F = -s(v) (p_HP - p_LP) A` with `s(v) = v / sqrt(v^2 + eps^2)`, and
   all of the swept volume `A v s(v)` goes to the HP side.
 
@@ -60,18 +60,28 @@ Integration and the limit policies are described in
 Defined in `demos/rm3/rm3_hydraulic_pto_wecsim_configs.h` (`--config` of the
 harness programs `demo_rm3_hydraulic_pto_wecsim_replay` and `_matched`).
 
-| | WEC-Sim case | Matched (Config A) | Realistic (Config B) | v1 (library defaults) |
+| | WEC-Sim case | Matched (Config A) | Realistic (Config B) | v1 (`--config v1`, negative control) |
 |---|---|---|---|---|
 | Bridge | chambers, four orifice check valves | `kCompressibleChambers` | `kCompressibleChambers` | `kIdealRectifier` |
 | Chamber oil at `x = 0`, each side | 1.323 m^3 (35 m column) | 1.323 m^3 | 0.0856 m^3 | none |
 | Valves: `Amax`; opening range | 0.002 m^2; 0 to 1.5 MPa | as WEC-Sim | 0.003 m^2; 0.02 to 0.2 MPa | none |
-| Accumulator gas at the start, HP / LP | 8.5 m^3 at 19.200 MPa / 8.5 m^3 at 9.600 MPa | as WEC-Sim | 0.45 m^3 at 6.0 MPa / 0.30 m^3 at 2.0 MPa | set by the user |
+| Accumulator gas at the start, HP / LP | 8.5 m^3 at 19.200 MPa / 8.5 m^3 at 9.600 MPa | as WEC-Sim | 0.45 m^3 at 6.0 MPa / 0.30 m^3 at 2.0 MPa | as WEC-Sim |
 | Oil at the start, HP / LP | 0 / 0, no bounds | 1.0 / 6.5 m^3 (shells 9.5 / 15 m^3) | 0.15 / 0.50 m^3 (shells 0.6 / 0.8 m^3) | 0 / 0 (`initial_oil_volume = 0.0`) |
-| At an accumulator limit | no limits: the volume goes negative | `kConserveVolume` | `kConserveVolume` | `kIdealMakeUp` |
-| Motor | 120 cm^3/rev | 120 cm^3/rev | 500 cm^3/rev | set by the user |
-| Generator | circuit, PID on the load resistance | PI torque, kp 7.2, ki 20, 1000 rev/min | torque `kp omega`, kp 11.11 | controller given by the user |
+| At an accumulator limit | no limits: the volume goes negative | `kConserveVolume` | `kConserveVolume` | `kIdealMakeUp`, set explicitly: oil is created or removed, not a closed circuit |
+| Motor | 120 cm^3/rev | 120 cm^3/rev | 500 cm^3/rev | 120 cm^3/rev |
+| Generator | circuit, PID on the load resistance | PI torque, kp 7.2, ki 20, 1000 rev/min | torque `kp omega`, kp 11.11 | PI torque, kp 7.2, ki 20, 1000 rev/min |
 
-Only the matched set is compared with WEC-Sim in this case.
+Only the matched set is compared with WEC-Sim in this case. The v1 column sets
+the bridge model and the limit policy explicitly in the harness
+(`V1Defaults()`); it does not follow the library default.
+
+Two other configurations are named in the text below and are not columns of
+this table:
+
+| Configuration | Bridge, limit policy | Device data | Status |
+|---|---|---|---|
+| Library default, `RectifiedHydraulicPTOParams{}` | `kIdealRectifier`, `kConserveVolume` | none: the caller sets all of it; accumulators start empty (`initial_oil_volume = 0.0`) | closed circuit; with empty accumulators the flow it cannot supply is blocked and reported, so it needs accumulators that start with oil to pump |
+| Shipped demo, `demos/rm3/demo_rm3_hydraulic_pto.cpp` | `kIdealRectifier`, `kIdealMakeUp` (explicit) | its own: 0.05 m^3 accumulators that start empty, precharge 16 / 8 MPa, motor 6.0e-5 m^3/rad, PI kp 5, ki 8, setpoint 104.72 rad/s, torque limit 1000 N m | the historical v1 demo circuit; not closed, so not physical if an accumulator bound is hit |
 
 ## Why the matched set is a verification case and not a default
 
@@ -85,12 +95,17 @@ Only the matched set is compared with WEC-Sim in this case.
   negative oil: WEC-Sim has no volume bounds, and its transferred volume falls
   to -0.088 m^3 (HP) and -1.155 m^3 (LP) in the open-loop run, and to -0.084
   and -2.592 m^3 in the coupled run.
-- **The library default (v1) is a different model**: ideal rectifier, no
-  chambers, accumulators that start empty, and limits that add oil. Source
-  defaults: `BridgeModel bridge_model = BridgeModel::kIdealRectifier;`,
-  `AccumulatorLimitPolicy accumulator_limit_policy = AccumulatorLimitPolicy::kIdealMakeUp;`,
-  `double initial_oil_volume = 0.0;`.
-- The v1 equations with the WEC-Sim device data (`--config v1`) do not
+- **The library default is a different model and has no device data**: ideal
+  rectifier, no chambers, a closed circuit, and accumulators that start empty.
+  Source defaults: `BridgeModel bridge_model = BridgeModel::kIdealRectifier;`,
+  `AccumulatorLimitPolicy accumulator_limit_policy = AccumulatorLimitPolicy::kConserveVolume;`,
+  `double initial_oil_volume = 0.0;`. Earlier versions defaulted to
+  `kIdealMakeUp`, which made the empty accumulators an open circuit from the
+  first stroke; that must now be asked for (`IdealRectifierMakeUpParams()`).
+  `--config v1` below is that explicit open-circuit choice on the WEC-Sim
+  device data.
+- The v1 circuit (ideal rectifier + `kIdealMakeUp` + empty accumulators, with
+  the WEC-Sim device data, `--config v1`) does not
   reproduce WEC-Sim. Open loop: 123.50 against 77.413 kW absorbed, force NRMSE
   113 %. Coupled, both codes at 0.01 s: 378.9 against 185.542 kW, with
   4.557 m^3 of make-up oil. **These v1 numbers are not physical results**: the
@@ -168,7 +183,8 @@ How the limits were chosen:
 
 ## Related library behaviour
 
-- **Make-up oil.** `kIdealMakeUp` remains the default policy. The library
+- **Make-up oil.** `kConserveVolume` is the default policy; `kIdealMakeUp`
+  is an explicit choice (`IdealRectifierMakeUpParams()`). The library
   measures the oil that the accumulator limits add or remove
   (`PTODiagnostics::hp_makeup_volume`, `lp_makeup_volume`, `makeup_energy`)
   and logs a warning the first time.

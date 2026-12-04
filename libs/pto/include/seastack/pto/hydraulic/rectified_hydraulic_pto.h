@@ -7,7 +7,8 @@
  *
  * Two bridge models are available (RectifiedHydraulicPTOParams::bridge_model).
  *
- * BridgeModel::kIdealRectifier (default, the v1 model):
+ * BridgeModel::kIdealRectifier (default; the reduced model of the original
+ *   v1 equations):
  *   - Check-valve bridge uses smooth regularization near v=0:
  *       force direction: smooth_sign(v) = v / sqrt(v^2 + eps^2)
  *       rectified flow:  smooth_abs(v)  = v * smooth_sign(v)
@@ -22,7 +23,7 @@
  *   - Force F = -(p_A - p_B) * A_p. No velocity smoothing is involved.
  *   - The displacement argument of ComputeForce is the piston displacement
  *     x from its initial position; positive x shrinks chamber A. A positive
- *     velocity raises p_A, so the force opposes it, as in the v1 model.
+ *     velocity raises p_A, so the force opposes it, as with the ideal rectifier.
  *   - Integration: each call is divided into num_substeps equal sub-steps;
  *     x and v vary linearly between the previous and the current call. In a
  *     sub-step the two chamber pressures are advanced by backward Euler,
@@ -46,14 +47,15 @@
  *
  * Accumulator limits (RectifiedHydraulicPTOParams::accumulator_limit_policy).
  * The oil volume of an accumulator is bounded to [0, 0.99 V_total].
- *   - AccumulatorLimitPolicy::kIdealMakeUp (default, the v1 behaviour): the
- *     HP and LP volumes are updated independently and each is clamped to its
- *     bounds. Oil that a bound adds or removes is not taken from or given to
+ *   - AccumulatorLimitPolicy::kIdealMakeUp (explicit open-circuit choice, not
+ *     the default): the HP and LP volumes are updated independently and each
+ *     is clamped to its bounds. Oil that a bound adds or removes is not taken from or given to
  *     the other accumulator: the circuit behaves as if an ideal make-up
  *     supply (and relief) held each accumulator at its bound. That oil and
  *     its energy p * dV are accumulated in PTODiagnostics, and a warning is
  *     logged the first time it happens. HP + LP oil is not conserved.
- *   - AccumulatorLimitPolicy::kConserveVolume: no oil is created or removed.
+ *   - AccumulatorLimitPolicy::kConserveVolume (default): no oil is created or
+ *     removed.
  *     A flow that a bound cannot supply or accept is reduced to what the
  *     accumulators allow, the shortfall is accumulated in
  *     PTODiagnostics::blocked_volume, and a warning is logged the first time.
@@ -62,6 +64,25 @@
  *     HP + LP oil is constant; with chambers HP + LP oil changes only by the
  *     net flow into the chambers (oil compression).
  * Negative oil volume is not possible under either policy.
+ *
+ * Defaults and presets. A default-constructed RectifiedHydraulicPTOParams
+ * ({}) selects the ideal rectifier with kConserveVolume. The ideal rectifier
+ * is a statement about the equations; the limit policy is a statement about
+ * the oil circuit; neither says anything about device sizes, which the caller
+ * always provides. HydraulicAccumulatorParams::initial_oil_volume is 0, so
+ * with the default policy an accumulator that is not given oil starts empty
+ * and the circuit is closed: flow it cannot supply is blocked (and reported),
+ * not invented. Three functions below name the circuit/model choices and set
+ * nothing else:
+ *   - IdealRectifierConserveVolumeParams(): the default.
+ *   - IdealRectifierMakeUpParams(): ideal rectifier + kIdealMakeUp. NOT a
+ *     closed circuit: oil is created or removed at the accumulator bounds.
+ *     With empty accumulators that happens from the first stroke. Earlier
+ *     versions of this class applied it silently as the default.
+ *   - CompressibleChambersConserveVolumeParams(): chamber bridge + closed
+ *     circuit; the chamber and valve data must still be set by the caller.
+ * Device parameter sets (for example the RM3 examples) are not part of this
+ * library.
  *
  * Solver-agnostic: C++ stdlib only (no Eigen, no Chrono).
  *********************************************************************/
@@ -83,14 +104,14 @@ namespace pto {
 
 /// Model of the cylinder and its rectifying bridge.
 enum class BridgeModel {
-    kIdealRectifier,        ///< v1: no chamber states, smoothed ideal rectification
+    kIdealRectifier,        ///< no chamber states, smoothed ideal rectification (default)
     kCompressibleChambers,  ///< two chamber pressure states and four orifice check valves
 };
 
 /// What happens when an accumulator reaches a bound of its oil volume.
 enum class AccumulatorLimitPolicy {
-    kIdealMakeUp,     ///< v1: clamp each accumulator; oil is added or removed, and reported
-    kConserveVolume,  ///< reduce the flows to what the accumulators allow; the shortfall is reported
+    kIdealMakeUp,     ///< open circuit: clamp each accumulator; oil is added or removed, and reported
+    kConserveVolume,  ///< closed circuit (default): reduce the flows to what the accumulators allow; the shortfall is reported
 };
 
 struct RectifiedHydraulicPTOParams {
@@ -108,7 +129,7 @@ struct RectifiedHydraulicPTOParams {
                                        // Ideal rectifier only.
 
     BridgeModel bridge_model = BridgeModel::kIdealRectifier;
-    AccumulatorLimitPolicy accumulator_limit_policy = AccumulatorLimitPolicy::kIdealMakeUp;
+    AccumulatorLimitPolicy accumulator_limit_policy = AccumulatorLimitPolicy::kConserveVolume;
 
     // Compressible-chamber bridge only. With the ideal rectifier these, and
     // cylinder.dead_volume_a/b and cylinder.bulk_modulus, must be left at
@@ -117,6 +138,41 @@ struct RectifiedHydraulicPTOParams {
     double initial_chamber_pressure_a = 0.0;      // p_A at construction [Pa], finite and > 0
     double initial_chamber_pressure_b = 0.0;      // p_B at construction [Pa], finite and > 0
 };
+
+/// Ideal rectifier + kConserveVolume (what `RectifiedHydraulicPTOParams{}` is).
+/// Only the circuit/model choice is set; all device data is left for the caller.
+inline RectifiedHydraulicPTOParams IdealRectifierConserveVolumeParams() {
+    RectifiedHydraulicPTOParams p{};
+    p.bridge_model = BridgeModel::kIdealRectifier;
+    p.accumulator_limit_policy = AccumulatorLimitPolicy::kConserveVolume;
+    return p;
+}
+
+/// Ideal rectifier + kIdealMakeUp. This is NOT a closed circuit: oil is
+/// created or removed whenever an accumulator reaches a bound (reported in
+/// PTODiagnostics::hp_makeup_volume, lp_makeup_volume and makeup_energy), so
+/// results that touch a bound are not physical. With the accumulator default
+/// of no initial oil this happens from the first stroke. Earlier versions
+/// applied this silently; it must now be requested explicitly. Only the
+/// circuit/model choice is set; all device data is left for the caller.
+inline RectifiedHydraulicPTOParams IdealRectifierMakeUpParams() {
+    RectifiedHydraulicPTOParams p{};
+    p.bridge_model = BridgeModel::kIdealRectifier;
+    p.accumulator_limit_policy = AccumulatorLimitPolicy::kIdealMakeUp;
+    return p;
+}
+
+/// Compressible-chamber bridge + kConserveVolume. Only the circuit/model
+/// choice is set: the caller must still set the chamber and valve data
+/// (check_valve, initial_chamber_pressure_a/b, cylinder.dead_volume_a/b,
+/// cylinder.bulk_modulus), which the constructor requires. With the ideal
+/// rectifier the same data would be rejected.
+inline RectifiedHydraulicPTOParams CompressibleChambersConserveVolumeParams() {
+    RectifiedHydraulicPTOParams p{};
+    p.bridge_model = BridgeModel::kCompressibleChambers;
+    p.accumulator_limit_policy = AccumulatorLimitPolicy::kConserveVolume;
+    return p;
+}
 
 struct PTODiagnostics {
     double hp_pressure;         // [Pa]

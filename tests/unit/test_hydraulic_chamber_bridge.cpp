@@ -86,9 +86,9 @@ static RectifiedHydraulicPTOParams matched_params() {
     return p;
 }
 
-// The v1 model (ideal rectifier, accumulators starting empty) with the same data.
-static RectifiedHydraulicPTOParams v1_params() {
-    RectifiedHydraulicPTOParams p{};
+// The device data of the v1 model: WEC-Sim sizes, accumulators that start
+// empty (no oil reserve), no chamber data. Circuit/model choice from `p`.
+static RectifiedHydraulicPTOParams with_v1_device(RectifiedHydraulicPTOParams p) {
     p.cylinder.piston_area = 0.0378;
     p.hp_accumulator = AccumulatorParams{8.5, 2784.7 * kPsiToPa, 1.4};
     p.lp_accumulator = AccumulatorParams{8.5, 1392.4 * kPsiToPa, 1.4};
@@ -99,6 +99,12 @@ static RectifiedHydraulicPTOParams v1_params() {
     p.generator_damping = 0.8;
     p.num_substeps = 20;
     return p;
+}
+
+// The v1 model: ideal rectifier + ideal make-up (explicit; it is not the
+// library default any more) with accumulators starting empty.
+static RectifiedHydraulicPTOParams v1_params() {
+    return with_v1_device(IdealRectifierMakeUpParams());
 }
 
 template <typename Make>
@@ -403,7 +409,7 @@ struct V1Reference {
 static double wave_velocity(double t) { return 0.6 * std::sin(2.0 * kPi * t / 8.0); }           // [m/s]
 static double wave_displacement(double t) { return -0.6 * 8.0 / (2.0 * kPi) * std::cos(2.0 * kPi * t / 8.0); }  // [m]
 
-// Default policy: the states are those of v1, and what the clamps add is reported.
+// Explicit make-up policy: the states are those of v1, and what the clamps add is reported.
 static void test_makeup_is_measured_and_v1_unchanged() {
     const auto params = v1_params();
     RectifiedHydraulicPTO pto(params);
@@ -446,6 +452,85 @@ static void test_makeup_is_measured_and_v1_unchanged() {
     TEST_NEAR(d.blocked_volume, 0.0, 0.0, "No blocked volume under the make-up policy");
     std::cout << "  makeup_is_measured_and_v1_unchanged: passed (make-up " << created << " m^3, "
               << d.makeup_energy / 1e6 << " MJ in 40 s)\n";
+}
+
+// The defaults and the named presets. A bare RectifiedHydraulicPTOParams is the
+// ideal rectifier with a closed circuit (kConserveVolume); the make-up policy,
+// which creates oil at the accumulator bounds, must be asked for.
+static void test_defaults_and_presets() {
+    const RectifiedHydraulicPTOParams bare{};
+    TEST_ASSERT(bare.bridge_model == BridgeModel::kIdealRectifier, "Bare params: ideal rectifier");
+    TEST_ASSERT(bare.accumulator_limit_policy == AccumulatorLimitPolicy::kConserveVolume,
+                "Bare params: conserve volume, not make-up");
+    TEST_NEAR(bare.hp_accumulator.initial_oil_volume, 0.0, 0.0, "Bare params: accumulators start empty");
+
+    const auto conserve = IdealRectifierConserveVolumeParams();
+    TEST_ASSERT(conserve.bridge_model == BridgeModel::kIdealRectifier &&
+                    conserve.accumulator_limit_policy == AccumulatorLimitPolicy::kConserveVolume,
+                "Conserve preset: ideal rectifier + conserve volume");
+    const auto makeup = IdealRectifierMakeUpParams();
+    TEST_ASSERT(makeup.bridge_model == BridgeModel::kIdealRectifier &&
+                    makeup.accumulator_limit_policy == AccumulatorLimitPolicy::kIdealMakeUp,
+                "Make-up preset: ideal rectifier + make-up");
+    const auto chambers = CompressibleChambersConserveVolumeParams();
+    TEST_ASSERT(chambers.bridge_model == BridgeModel::kCompressibleChambers &&
+                    chambers.accumulator_limit_policy == AccumulatorLimitPolicy::kConserveVolume,
+                "Chamber preset: compressible chambers + conserve volume");
+
+    // The presets set the circuit choice only: no device data.
+    TEST_NEAR(conserve.cylinder.piston_area, 0.0, 0.0, "Presets carry no cylinder data");
+    TEST_NEAR(makeup.hp_accumulator.total_volume, 0.0, 0.0, "Presets carry no accumulator data");
+    TEST_NEAR(chambers.motor.displacement, 0.0, 0.0, "Presets carry no motor data");
+
+    // The chamber preset still needs the chamber and valve data; with the data it builds.
+    expect_rejected([&] { RectifiedHydraulicPTO pto(with_v1_device(chambers)); }, "bulk_modulus",
+                    "Chamber preset without chamber data");
+    {
+        auto p = matched_params();
+        const auto from_preset = CompressibleChambersConserveVolumeParams();
+        TEST_ASSERT(p.bridge_model == from_preset.bridge_model &&
+                        p.accumulator_limit_policy == from_preset.accumulator_limit_policy,
+                    "Matched test data uses the chamber preset's circuit choice");
+    }
+    // Ideal rectifier with chamber data is still rejected for every preset.
+    for (auto base : {RectifiedHydraulicPTOParams{}, conserve, makeup}) {
+        auto p = with_v1_device(base);
+        p.cylinder.dead_volume_a = 1.0;
+        expect_rejected([&] { RectifiedHydraulicPTO pto(p); }, "dead_volume_a",
+                        "Chamber data with the ideal rectifier");
+    }
+
+    // The v1-sized device with empty accumulators under the new default: no
+    // oil is created. Run side by side with the conserve preset (identical)
+    // and with make-up (which invents oil).
+    RectifiedHydraulicPTO by_default(with_v1_device(RectifiedHydraulicPTOParams{}));
+    RectifiedHydraulicPTO by_preset(with_v1_device(conserve));
+    RectifiedHydraulicPTO by_makeup(v1_params());
+    double max_force_diff = 0.0, max_oil = 0.0;
+    PTODiagnostics d{};
+    by_default.ComputeForce(0.0, wave_velocity(0.0), 0.0);
+    by_preset.ComputeForce(0.0, wave_velocity(0.0), 0.0);
+    by_makeup.ComputeForce(0.0, wave_velocity(0.0), 0.0);
+    for (int i = 1; i <= 4000; ++i) {
+        const double t = i * 0.01;
+        const double f_default = by_default.ComputeForce(0.0, wave_velocity(t), t);
+        const double f_preset = by_preset.ComputeForce(0.0, wave_velocity(t), t);
+        by_makeup.ComputeForce(0.0, wave_velocity(t), t);
+        max_force_diff = std::max(max_force_diff, std::abs(f_default - f_preset));
+        d = by_default.GetDiagnostics();
+        max_oil = std::max(max_oil, d.hp_oil_volume + d.lp_oil_volume);
+    }
+    TEST_NEAR(max_force_diff, 0.0, 0.0, "Bare default equals the conserve preset");
+    TEST_NEAR(d.hp_makeup_volume, 0.0, 0.0, "Default: no HP make-up oil");
+    TEST_NEAR(d.lp_makeup_volume, 0.0, 0.0, "Default: no LP make-up oil");
+    TEST_NEAR(d.makeup_energy, 0.0, 0.0, "Default: no make-up energy");
+    TEST_ASSERT(max_oil <= 0.0, "Default: HP + LP oil never rises above its initial value of zero");
+    TEST_ASSERT(d.blocked_volume > 0.05, "Default: the oil that an empty circuit cannot supply is reported as blocked");
+    const auto dm = by_makeup.GetDiagnostics();
+    TEST_ASSERT(dm.hp_oil_volume + dm.lp_oil_volume > 0.1 && dm.lp_makeup_volume > 0.0,
+                "Explicit make-up preset still invents oil with the same empty device");
+    std::cout << "  defaults_and_presets: passed (default blocked " << d.blocked_volume
+              << " m^3, make-up preset created " << dm.hp_oil_volume + dm.lp_oil_volume << " m^3)\n";
 }
 
 // Conserving policy with the ideal rectifier: HP + LP oil is constant.
@@ -810,6 +895,7 @@ int main() {
 
     test_unused_parameters_rejected();
 
+    test_defaults_and_presets();
     test_makeup_is_measured_and_v1_unchanged();
     test_conserving_policy_ideal_rectifier();
     test_starved_motor_has_no_torque();

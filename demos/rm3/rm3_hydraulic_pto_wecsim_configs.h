@@ -4,10 +4,15 @@
 //
 // --config selects a set; every value can then be overridden by its option.
 //
-//   v1         RectifiedHydraulicPTO as shipped (ideal rectifier, no chamber
-//              states, accumulators starting empty, limits acting as an ideal
-//              make-up supply), with the WEC-Sim RM3_cHydraulic_PTO values
-//              where that model has the parameter. Default.
+//   v1         The original ideal-rectifier circuit, set explicitly here:
+//              ideal rectifier, no chamber states, accumulators starting
+//              empty, limits acting as an ideal make-up supply (oil is created
+//              or removed at the bounds, so it is not a closed circuit and the
+//              results are not physical), with the WEC-Sim RM3_cHydraulic_PTO
+//              values where that model has the parameter. It is the negative
+//              control. It does NOT follow the library default, which is the
+//              ideal rectifier with kConserveVolume. This is the default of
+//              --config.
 //   matched    The WEC-Sim RM3_cHydraulic_PTO case (WEC-Sim_Applications
 //              PTO-Sim/RM3/RM3_cHydraulic_PTO/wecSimInputFile.m): compressible
 //              chambers with 35 m oil columns, the four orifice check valves,
@@ -114,8 +119,19 @@ struct PtoDefaults {
     double velocity_smoothing = 0.01;  // m/s (ideal rectifier only)
 };
 
-// v1: the model as shipped, with the WEC-Sim values where it has the parameter.
-inline PtoDefaults V1Defaults() { return PtoDefaults{}; }
+// v1: ideal rectifier + ideal make-up + empty accumulators (WEC-Sim gas
+// volumes and pressures, no oil reserve), with the WEC-Sim values where the
+// model has the parameter. The bridge and the limit policy are set here
+// explicitly so that this negative control cannot follow the library default
+// (ideal rectifier + conserve volume), whatever the PtoDefaults members say.
+inline PtoDefaults V1Defaults() {
+    PtoDefaults d;
+    d.bridge = "ideal";
+    d.limit_policy = "makeup";
+    d.hp_reserve = 0.0;
+    d.lp_reserve = 0.0;
+    return d;
+}
 
 // WEC-Sim RM3_cHydraulic_PTO (wecSimInputFile.m lines 44 to 93).
 inline PtoDefaults MatchedDefaults() {
@@ -220,6 +236,9 @@ inline PtoDefaults RealisticDefaults() {
 
 struct PtoSettings {
     std::string config;
+    // Every field of this set is assigned in ReadPtoSettings, including the
+    // bridge model and the accumulator limit policy (from the named set or
+    // --bridge / --limit_policy); nothing is taken from the library defaults.
     seastack::pto::RectifiedHydraulicPTOParams pto{};
     seastack::control::PIControllerParams controller{};
 };

@@ -46,13 +46,25 @@ happens at a bound:
 
 | `AccumulatorLimitPolicy` | At a bound | Reported in `PTODiagnostics` |
 |---|---|---|
-| `kIdealMakeUp` (default) | Each accumulator is clamped independently: oil is added or removed as by an ideal make-up supply, so HP + LP oil is not conserved | `hp_makeup_volume`, `lp_makeup_volume`, `makeup_energy`; one warning |
-| `kConserveVolume` | Flows are reduced to what the accumulators can supply or accept; no oil is created or removed, and a starved motor produces no torque | `blocked_volume`; one warning |
+| `kConserveVolume` (default) | Flows are reduced to what the accumulators can supply or accept; no oil is created or removed, and a starved motor produces no torque | `blocked_volume`; one warning |
+| `kIdealMakeUp` (explicit choice) | Each accumulator is clamped independently: oil is added or removed as by an ideal make-up supply, so HP + LP oil is not conserved. Not a closed circuit | `hp_makeup_volume`, `lp_makeup_volume`, `makeup_energy`; one warning |
 
-With the default parameters (accumulators that start empty, `kIdealMakeUp`)
-the LP accumulator is at its lower bound from the first stroke and the make-up
-supply provides all the oil the circuit stores. A closed circuit needs
-`kConserveVolume` and accumulators that start with oil.
+Defaults and presets. A default-constructed `RectifiedHydraulicPTOParams{}` is
+the ideal rectifier with `kConserveVolume`. The accumulators still start empty
+(`initial_oil_volume` 0), so with the defaults the circuit is closed and has no
+oil: the flow it cannot supply is blocked and reported in `blocked_volume`,
+and the motor does not run until the accumulators are given oil. Three inline
+functions in the header name the circuit/model choice and set nothing else
+(piston area, accumulator sizes, motor and so on are always the caller's):
+
+| Function | `bridge_model` | `accumulator_limit_policy` |
+|---|---|---|
+| `IdealRectifierConserveVolumeParams()` | `kIdealRectifier` | `kConserveVolume` (the same as `{}`) |
+| `IdealRectifierMakeUpParams()` | `kIdealRectifier` | `kIdealMakeUp`: oil is created or removed at the bounds, from the first stroke when the accumulators start empty, so the result is not physical once a bound is hit. This is what earlier versions applied silently; ask for it explicitly |
+| `CompressibleChambersConserveVolumeParams()` | `kCompressibleChambers` | `kConserveVolume`; the chamber and valve data must still be set |
+
+Device parameter sets, such as the RM3 sets of the WEC-Sim verification case,
+are not part of the library.
 
 Not modelled: relief valves and pressure limits, cylinder end stops,
 cavitation (a chamber pressure is held at zero and the time is reported),
