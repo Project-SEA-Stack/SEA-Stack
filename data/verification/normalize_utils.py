@@ -120,7 +120,7 @@ _UNIT_CONVERSIONS = {
 
 # Canonical units per CONVENTIONS.md.
 _CANONICAL_UNITS = {
-    's', 'm', 'rad', 'N', 'm/m', 'rad/m', 'rad/s', '-', 'kg',
+    's', 'm', 'rad', 'N', 'm/m', 'rad/m', 'rad/s', '-', 'kg', 'm/s', 'Pa',
 }
 
 

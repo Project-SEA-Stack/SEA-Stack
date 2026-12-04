@@ -65,7 +65,12 @@ That scalar is the axial force along the TSDA returned to Chrono.
    velocity (no hard switching at v = 0), so the axial force does not jump
    by MN-scale spikes when the relative velocity crosses zero.
 3. **HP / LP accumulators** — gas springs set working pressures;
-   volumes update from net flow into each side.
+   volumes update from net flow into each side. The demo's accumulators start
+   empty and it sets the ideal make-up limit policy explicitly
+   (`IdealRectifierMakeUpParams()`): this is the historical v1 demo circuit,
+   not the library default (ideal rectifier with `kConserveVolume`). It is not
+   a closed circuit, so the results are not physical if an accumulator bound
+   is hit (see `libs/pto/README.md`).
 4. **Fixed-displacement motor** — differential pressure produces motor
    torque on the hydraulic shaft. With displacement `D` [m^3/rad] the motor
    draws `Q = D*omega/vol_efficiency` and delivers `T = D*dp*mech_efficiency`,

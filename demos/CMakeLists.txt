@@ -33,6 +33,9 @@ build_demo(oswec     oswec_irreg_waves)
 build_demo(f3of      f3of_irreg_waves)
 
 build_demo(rm3       rm3_hydraulic_pto)
+# Verification against WEC-Sim PTO-Sim (RM3_cHydraulic_PTO): signal replay and matched coupled case
+build_demo(rm3       rm3_hydraulic_pto_wecsim_replay)
+build_demo(rm3       rm3_hydraulic_pto_wecsim_matched)
 
 build_demo(trimaran  trimaran_hydro)
 build_demo(trimaran  trimaran_rigid)

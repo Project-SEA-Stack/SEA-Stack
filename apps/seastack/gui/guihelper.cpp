@@ -117,6 +117,8 @@ GUI::GUI(ViewerBackend backend) : backend_(backend) {
     }
     simulationStarted = false;  // VSG viewer provides Start button
 #else
+    // No viewer in this build: there is no Start button, so stepping stays on
+    // (the UI default) and the run proceeds as a headless one.
     (void)backend;
     pImpl = std::make_shared<seastack::viz::GUIImpl>();
 #endif

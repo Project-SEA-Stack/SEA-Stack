@@ -31,6 +31,8 @@ from report_generator import (
 # Section titles for cases whose generated name is not descriptive enough.
 # C1-C7 are the NL FK checks in docs/theory/NONLINEAR_FROUDE_KRYLOV.md.
 CASE_TITLES = {
+    "compare_ideal_vs_realistic_hydraulic_pto_rm3_irreg":
+        "Ideal (v1) vs Realistic Hydraulic PTO on RM3 (context only)",
     "compare_nlfk_rao_sphere_reg":
         "NL FK C1 and C6: Sphere RAO, Small Steepness and Four-Model Sweep",
     "compare_nlfk_vs_reference_sphere_reg":
@@ -269,6 +271,13 @@ def generate_report(build_dir, output_dir, html_styling=False, config=None):
 
                 content.append(f"Status: **{status}** (`{model}/{test_name}`)")
                 content.append("")
+
+                # Optional labels and table written by a case's compare script
+                # (report_section.md next to status.json); printed before the plots.
+                section_file = test_data["test_dir"] / "report_section.md"
+                if status in ("PASS", "WARN", "INFO") and section_file.is_file():
+                    content.append(section_file.read_text(encoding="utf-8").rstrip())
+                    content.append("")
 
                 for plot_file in plots:
                     rel_path = embed_plot_image(plot_file, output_dir)

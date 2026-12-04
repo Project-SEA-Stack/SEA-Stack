@@ -37,6 +37,7 @@ VERIFICATION_TEST_GROUPS = (
     "oswec_rao_sweep",
     "f3of_decay_multicode",
     "rm3_mooring",
+    "rm3_hydraulic_pto_wecsim",
 )
 
 # Section titles for groups whose generated name is not descriptive enough.
@@ -44,6 +45,22 @@ GROUP_TITLES = {
     "sphere_rao_sweep_nl":
         "Sphere RAO Sweep, Nonlinear Froude-Krylov (IEA Task 10, Steepness 0.01)",
 }
+
+
+# Optional per-case context for the report: data/verification/<group>/report_context.md,
+# markdown printed after the case's results. It is text only: it adds no
+# comparison and has no effect on the verdict or the gate.
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent.parent
+
+
+def group_report_context(group):
+    """Text of the case's report_context.md, or None when the case has none."""
+    path = REPO_ROOT / "data" / "verification" / group / "report_context.md"
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    return text or None
 
 
 def infer_config_from_output_dir(output_dir: Path) -> Optional[str]:
@@ -222,7 +239,12 @@ def generate_report(build_dir, output_dir, config=None, html_styling=False):
 
     ver_plot_groups = {g: ps for g, ps in plots.items() if g in reported}
 
-    if ver_plot_groups:
+    # Cases with a context file are listed even when they have no plot.
+    context_groups = {g: group_report_context(g) for g in group_order if g in reported}
+    context_groups = {g: text for g, text in context_groups.items() if text}
+    sections = {g: ver_plot_groups.get(g, []) for g in set(ver_plot_groups) | set(context_groups)}
+
+    if sections:
         content.append("## Results")
         content.append("")
 
@@ -232,7 +254,7 @@ def generate_report(build_dir, output_dir, config=None, html_styling=False):
                 return (group_order.index(group), group)
             return (len(group_order), group)
 
-        for group, plot_files in sorted(ver_plot_groups.items(), key=_plot_sort_key):
+        for group, plot_files in sorted(sections.items(), key=_plot_sort_key):
             # Keep the section title with its first figure in PDF output.
             content.append("\\clearpage")
             content.append("")
@@ -249,6 +271,9 @@ def generate_report(build_dir, output_dir, config=None, html_styling=False):
                 ]
                 caption = display_name("_".join(stem_words))
                 content.append(f"![{caption}]({rel})")
+                content.append("")
+            if context_groups.get(group):
+                content.append(context_groups[group])
                 content.append("")
 
     content.append("---")
