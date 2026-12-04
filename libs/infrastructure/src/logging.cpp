@@ -337,10 +337,11 @@ void CLILogger::ShowBanner() {
         }
         Log(LogLevel::Success, row + "│", LogColor::Gray);
     }
-    Log(LogLevel::Success, "│    Author         : SEA-Stack Development Team                                │", LogColor::Gray);
+    Log(LogLevel::Success, "│    Developed by   : Simocean Ltd.                                             │", LogColor::Gray);
+    Log(LogLevel::Success, "│                     The National Laboratory of the Rockies (NLR)              │", LogColor::Gray);
     Log(LogLevel::Success, "│    Maintainer     : David Ogden                                               │", LogColor::Gray);
     Log(LogLevel::Success, "│    License        : MIT                                                       │", LogColor::Gray);
-    Log(LogLevel::Success, "│    URL            : https://github.com/Project-SEA-Stack                      │", LogColor::Gray);
+    Log(LogLevel::Success, "│    URL            : https://github.com/Project-SEA-Stack/SEA-Stack            │", LogColor::Gray);
     Log(LogLevel::Success, "│                                                                               │", LogColor::BrightCyan);
     Log(LogLevel::Success, "╰───────────────────────────────────────────────────────────────────────────────╯", LogColor::BrightCyan);
     Log(LogLevel::Success, "", LogColor::White);
