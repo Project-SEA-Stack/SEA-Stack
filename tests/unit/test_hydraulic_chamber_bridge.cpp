@@ -411,11 +411,21 @@ static double wave_displacement(double t) { return -0.6 * 8.0 / (2.0 * kPi) * st
 
 // Explicit make-up policy: the states are those of v1, and what the clamps add is reported.
 static void test_makeup_is_measured_and_v1_unchanged() {
+    // Largest difference from the reference and the reference's peak magnitude over the run.
+    struct Deviation {
+        double max_diff = 0.0, peak = 0.0;
+        void Add(double value, double reference_value) {
+            max_diff = std::max(max_diff, std::abs(value - reference_value));
+            peak = std::max(peak, std::abs(reference_value));
+        }
+        // A quantity that is always zero in the reference must be exactly zero.
+        bool Within(double relative_tolerance) const { return max_diff <= relative_tolerance * peak; }
+    };
     const auto params = v1_params();
     RectifiedHydraulicPTO pto(params);
     V1Reference reference(params);
     const double dt = 0.01;
-    double max_force_diff = 0.0, max_state_diff = 0.0;
+    Deviation force_dev, hp_dev, lp_dev, speed_dev;
     bool nonnegative = true;
     PTODiagnostics d{};
     pto.ComputeForce(0.0, wave_velocity(0.0), 0.0);
@@ -427,14 +437,18 @@ static void test_makeup_is_measured_and_v1_unchanged() {
         const double expected = reference.Step(wave_velocity(t), t - t_previous);
         t_previous = t;
         d = pto.GetDiagnostics();
-        max_force_diff = std::max(max_force_diff, std::abs(force - expected));
-        max_state_diff = std::max({max_state_diff, std::abs(d.hp_oil_volume - reference.hp.OilVolume()),
-                                   std::abs(d.lp_oil_volume - reference.lp.OilVolume()),
-                                   std::abs(d.motor_speed - reference.speed)});
+        force_dev.Add(force, expected);
+        hp_dev.Add(d.hp_oil_volume, reference.hp.OilVolume());
+        lp_dev.Add(d.lp_oil_volume, reference.lp.OilVolume());
+        speed_dev.Add(d.motor_speed, reference.speed);
         nonnegative = nonnegative && d.hp_oil_volume >= 0.0 && d.lp_oil_volume >= 0.0;
     }
-    TEST_NEAR(max_force_diff, 0.0, 0.0, "v1 force identical to the 46cc14b update");
-    TEST_NEAR(max_state_diff, 0.0, 0.0, "v1 states identical to the 46cc14b update");
+    // FMA contraction (e.g. Apple clang on arm64) of the reference's one-expression oil update leaves
+    // roundoff differences (one ULP of the oil volume), so each quantity is compared to 1e-12 of its own peak.
+    const double rel_tol = 1e-12;
+    TEST_ASSERT(force_dev.Within(rel_tol), "v1 force matches the 46cc14b update to 1e-12 relative");
+    TEST_ASSERT(hp_dev.Within(rel_tol) && lp_dev.Within(rel_tol) && speed_dev.Within(rel_tol),
+                "v1 states match the 46cc14b update to 1e-12 relative");
     TEST_ASSERT(nonnegative, "Oil volumes never negative");
 
     // With accumulators that start empty the LP side is at its lower bound
@@ -451,7 +465,9 @@ static void test_makeup_is_measured_and_v1_unchanged() {
                 "Make-up energy is p dV at the bounds");
     TEST_NEAR(d.blocked_volume, 0.0, 0.0, "No blocked volume under the make-up policy");
     std::cout << "  makeup_is_measured_and_v1_unchanged: passed (make-up " << created << " m^3, "
-              << d.makeup_energy / 1e6 << " MJ in 40 s)\n";
+              << d.makeup_energy / 1e6 << " MJ in 40 s; largest difference from the 46cc14b update: force "
+              << force_dev.max_diff << " N, HP oil " << hp_dev.max_diff << " m^3, LP oil " << lp_dev.max_diff
+              << " m^3, motor speed " << speed_dev.max_diff << " rad/s)\n";
 }
 
 // The defaults and the named presets. A bare RectifiedHydraulicPTOParams is the
