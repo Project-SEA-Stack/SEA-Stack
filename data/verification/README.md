@@ -33,7 +33,7 @@ Each verification case follows this layout:
 
 All normalized data conforms to [CONVENTIONS.md](CONVENTIONS.md):
 
-- **Units**: SI throughout — m, rad, N, s. Angular RAOs in rad/m (not deg/m).
+- **Units**: SI throughout — m, rad, N, s (and m/s, Pa). Angular RAOs in rad/m (not deg/m).
 - **Reference frame**: Global, Z-up, origin at mean water level.
 - **Displacements**: Relative to equilibrium (not absolute CG position).
 - **Sign conventions**: Positive up (heave), positive bow-up (pitch).

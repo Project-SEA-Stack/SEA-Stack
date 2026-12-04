@@ -24,7 +24,7 @@ HERE = Path(__file__).resolve().parent
 REQUIRED_FIELDS = {'format', 'source', 'model', 'quantity', 'units', 'columns'}
 
 CANONICAL_UNITS = {
-    's', 'm', 'rad', 'N', 'm/m', 'rad/m', 'rad/s', '-', 'kg',
+    's', 'm', 'rad', 'N', 'm/m', 'rad/m', 'rad/s', '-', 'kg', 'm/s', 'Pa',
 }
 
 MANIFEST_REQUIRED_DATASET_KEYS = {'coordinate_frame', 'sign_convention'}
