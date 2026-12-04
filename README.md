@@ -2,8 +2,7 @@
 
 <p align="center">
   <strong>Open-source time-domain simulation for wave energy converters and other offshore systems.</strong><br/>
-  Hydrodynamics, moorings, power take-off and control in one fast, scriptable tool,<br/>
-  with a viewer that shows the forces as they act.
+  Hydrodynamics, moorings, power take-off and control in one fast, scriptable tool.
 </p>
 
 <p align="center">
@@ -15,10 +14,10 @@
 
 <p align="center">
   <a href="#quick-start"><strong>Quick start</strong></a> ·
+  <a href="#why-sea-stack">Why SEA-Stack</a> ·
   <a href="#what-you-can-model">What you can model</a> ·
-  <a href="docs/usage/GUI.md">The viewer</a> ·
-  <a href="docs/build/RELEASE_NOTES_v1.2.0.md">New in v1.2</a> ·
-  <a href="https://github.com/Project-SEA-Stack/sea-stack/releases">Download</a>
+  <a href="#further-reading">Documentation</a> ·
+  <a href="https://github.com/Project-SEA-Stack/SEA-Stack/releases">Download</a>
 </p>
 
 <p align="center">
@@ -36,7 +35,7 @@
 
 **Run this model on your own machine in three steps.**
 
-1. **Download** the latest package for Windows, macOS or Linux from [Releases](https://github.com/Project-SEA-Stack/sea-stack/releases) and unzip it.
+1. **Download** the latest package for Windows, macOS or Linux from [Releases](https://github.com/Project-SEA-Stack/SEA-Stack/releases) and unzip it.
    There is nothing to compile.
 
 2. **Open a terminal** in the unzipped folder and start the moored RM3 demo.
