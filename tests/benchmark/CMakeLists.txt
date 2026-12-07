@@ -147,6 +147,11 @@ build_benchmark(oswec   bench_oswec_reg_batch    COST 600)
 # MoorDyn-dependent: RM3
 if(SEASTACK_ENABLE_MOORING)
     build_benchmark(rm3     bench_rm3_mooring_irreg  COST 350)
+    # Writes the same MoorDyn output files as the RM3 mooring verification
+    # (data/demos/rm3/mooring/lines_rm3*.out): never overlap it, and run after its
+    # comparison step so the verification never reads this benchmark's 300 s record.
+    set_property(TEST test_benchmark_rm3_mooring_irreg APPEND PROPERTY RESOURCE_LOCK rm3_moordyn_output)
+    set_property(TEST test_benchmark_rm3_mooring_irreg APPEND PROPERTY DEPENDS test_verification_rm3_mooring_verification)
 endif()
 
 # Tier 3: Multi-body / coupling (no MoorDyn)
