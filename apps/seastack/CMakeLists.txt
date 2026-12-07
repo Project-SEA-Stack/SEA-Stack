@@ -108,4 +108,5 @@ endif()
 # POST_BUILD must run in this directory (same as add_executable(run_seastack)); macro from SeaStackWindowsPythonRuntime.cmake.
 if(WIN32)
     seastack_windows_python_runtime_postbuild(run_seastack)
+    seastack_windows_runtime_dlls_postbuild(run_seastack)
 endif()

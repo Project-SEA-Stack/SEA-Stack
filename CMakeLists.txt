@@ -313,6 +313,7 @@ if(SEASTACK_ENABLE_CHRONO)
         endif()
         add_CHRONO_DLLS_copy_command()
         include("${CMAKE_SOURCE_DIR}/cmake/SeaStackWindowsPythonRuntime.cmake")
+        include("${CMAKE_SOURCE_DIR}/cmake/SeaStackWindowsRuntimeDlls.cmake")
     endif()
 endif()
 
