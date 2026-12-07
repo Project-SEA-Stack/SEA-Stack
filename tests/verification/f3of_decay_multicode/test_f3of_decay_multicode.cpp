@@ -1,5 +1,6 @@
 #include <seastack/adapters/chrono/helper.h>
 #include <seastack/adapters/chrono/hydro_system.h>
+#include <seastack/adapters/chrono/solver_defaults.h>
 
 #include <chrono/physics/ChBodyEasy.h>
 #include <chrono/physics/ChSystemSMC.h>
@@ -54,7 +55,7 @@ F3ofResult run_decay_c1(const std::string& base_mesh, const std::string& flap_me
     ChSystemSMC system;
     system.SetGravitationalAcceleration(ChVector3d(0.0, 0.0, -9.81));
     double timestep = 0.02;
-    system.SetSolverType(ChSolver::Type::SPARSE_QR);
+    seastack::chrono::UseDefaultSolver(system);
     double dur = 400.0;  // verification suite runs full 400s
 
     auto base_body = chrono_types::make_shared<ChBodyEasyMesh>(base_mesh, 0, false, true, false);
@@ -139,7 +140,7 @@ F3ofResult run_decay_c3(const std::string& base_mesh, const std::string& flap_me
     ChSystemSMC system;
     system.SetGravitationalAcceleration(ChVector3d(0.0, 0.0, -9.81));
     double timestep = 0.02;
-    system.SetSolverType(ChSolver::Type::SPARSE_QR);
+    seastack::chrono::UseDefaultSolver(system);
     double dur = 400.0;  // verification suite runs full 400s
 
     auto base_body = chrono_types::make_shared<ChBodyEasyMesh>(base_mesh, 0, false, true, false);

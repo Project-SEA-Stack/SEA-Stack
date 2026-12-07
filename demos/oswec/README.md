@@ -24,7 +24,7 @@ Irregular **JONSWAP** excitation through `ComponentSampler` and
 
 ## What to tweak
 
-- Flap initial pose, **`simulationDuration`**, **`timestep`**, solver (**GMRES**).
+- Flap initial pose, **`simulationDuration`**, **`timestep`**, solver (**SPARSE_LU** with HHT, modified Newton and step-size control, the SEA-Stack default).
 - **`SeaStateDefinition`** at bottom of `demo_oswec_irreg_waves.cpp`.
 
 Helper script: `compute_flap_pose.py` (pose utilities for this geometry).

@@ -26,6 +26,7 @@
 #include <seastack/hydro/waves/component_sampler.h>
 #include <seastack/hydro/waves/linear_directional_wave_field.h>
 #include <seastack/hydro_io/h5_reader.h>
+#include <seastack/adapters/chrono/solver_defaults.h>
 
 #include <chrono/physics/ChBody.h>
 #include <chrono/physics/ChLoadHydrodynamics.h>
@@ -344,7 +345,7 @@ std::unique_ptr<Rm3Chrono> MakeRm3Chrono(std::shared_ptr<seastack::hydro::WaveBa
                                          bool attach_force_callbacks) {
     auto s = std::make_unique<Rm3Chrono>();
     s->sys.SetGravitationalAcceleration(chrono::ChVector3d(0, 0, -9.81));
-    s->sys.SetSolverType(chrono::ChSolver::Type::GMRES);
+    seastack::chrono::UseDefaultSolver(s->sys);
     const double masses[2] = {725834.0, 886691.0};
     const chrono::ChVector3d inertias[2] = {{20907301.0, 21306090.66, 37085481.11},
                                             {94419614.57, 94407091.24, 28542224.82}};
@@ -452,7 +453,7 @@ void TestChronoAddedMass() {
 
 void TestNamedAddedMassBlocks() {
     Rm3Chrono s;
-    s.sys.SetSolverType(chrono::ChSolver::Type::GMRES);
+    seastack::chrono::UseDefaultSolver(s.sys);
     seastack::hydro::YAMLHydroData config;
     config.waves.type = "still";
     for (int number : {2, 1}) {

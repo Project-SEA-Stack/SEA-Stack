@@ -1,5 +1,6 @@
 #include <seastack/adapters/chrono/helper.h>
 #include <seastack/adapters/chrono/hydro_system.h>
+#include <seastack/adapters/chrono/solver_defaults.h>
 
 #include <chrono/physics/ChBodyEasy.h>
 #include <chrono/physics/ChSystemNSC.h>
@@ -33,7 +34,7 @@ int main(int argc, char* argv[]) {
 
     system.SetGravitationalAcceleration(ChVector3d(0.0, 0.0, -9.81));
     double timestep = 0.03;
-    system.SetSolverType(ChSolver::Type::GMRES);
+    seastack::chrono::UseDefaultSolver(system);
     double simulationDuration = seastack::chrono::GetSimDuration(400.0, 800.0);
 
     // Output timeseries

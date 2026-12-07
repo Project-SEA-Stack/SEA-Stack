@@ -13,6 +13,7 @@
 #include <seastack/hydro/waves/wave_component.h>
 #include <seastack/hydro/waves/component_sampler.h>
 #include <seastack/hydro/waves/linear_directional_wave_field.h>
+#include <seastack/adapters/chrono/solver_defaults.h>
 
 using namespace chrono;
 using namespace seastack::hydro;
@@ -55,7 +56,7 @@ int main(int argc, char* argv[]) {
         ChSystemNSC system;
         system.SetGravitationalAcceleration(ChVector3d(0.0, 0.0, -9.81));
         double timestep = 0.015;
-        system.SetSolverType(ChSolver::Type::SPARSE_QR);
+        seastack::chrono::UseDefaultSolver(system);
         double simulationDuration = seastack::chrono::GetSimDuration(600.0, 1200.0);
 
         // Setup Ground

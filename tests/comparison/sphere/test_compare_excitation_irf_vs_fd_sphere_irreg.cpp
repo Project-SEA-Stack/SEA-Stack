@@ -12,6 +12,7 @@
 #include <seastack/hydro/waves/wave_component.h>
 #include <seastack/hydro/waves/component_sampler.h>
 #include <seastack/hydro/waves/linear_directional_wave_field.h>
+#include <seastack/adapters/chrono/solver_defaults.h>
 
 #include <chrono/physics/ChBodyEasy.h>
 #include <chrono/physics/ChSystemNSC.h>
@@ -37,7 +38,7 @@ static RunResult run_sim(const std::string& mesh, const std::string& h5,
     ChSystemNSC system;
     system.SetGravitationalAcceleration(ChVector3d(0.0, 0.0, -9.81));
     double timestep = 0.015;
-    system.SetSolverType(ChSolver::Type::SPARSE_QR);
+    seastack::chrono::UseDefaultSolver(system);
     double duration = seastack::chrono::GetSimDuration(300.0, 600.0);
 
     auto ground = chrono_types::make_shared<ChBody>();

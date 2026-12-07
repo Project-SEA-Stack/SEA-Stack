@@ -23,6 +23,7 @@
 #include <seastack/hydro/config/yaml_parser.h>
 #include <seastack/adapters/chrono/hydro_system.h>
 #include <seastack/adapters/chrono/simulation_export.h>
+#include <seastack/adapters/chrono/solver_defaults.h>
 #include <seastack/adapters/chrono/runtime_controls.h>
 #include <seastack/adapters/chrono/viz_extractor.h>
 #include <seastack/hydro/waves/wave_base.h>
@@ -57,6 +58,7 @@
 #include "gui/guihelper.h"
 
 #include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -157,6 +159,53 @@ class HCParser : public ::chrono::parsers::ChParserMbsYAML {
     HCParser() : ChParserMbsYAML() {}
     void SetScriptDir(const std::string& dir) { m_script_directory = dir; }
 };
+
+// Fill in the SEA-Stack default solver settings (seastack/adapters/chrono/solver_defaults.h)
+// for the keys a simulation file leaves out; Chrono's YAML parser would otherwise use
+// Barzilai-Borwein, EULER_IMPLICIT_LINEARIZED, full Newton or no step-size control. A missing integrator block is
+// added only when the file gives a time step, which Chrono needs in that block.
+void ApplyDefaultSolverKeys(YAML::Node sim_node, bool time_step_given) {
+    using S = seastack::chrono::DefaultSolverSettings;
+    if (!sim_node["solver"]) {
+        YAML::Node solver;
+        solver["type"] = "SPARSE_LU";
+        sim_node["solver"] = solver;
+        seastack::infra::debug::LogDebug("simulation.solver not given: using the default (SPARSE_LU)");
+    }
+    YAML::Node integrator = sim_node["integrator"];
+    if (!integrator) {
+        if (time_step_given) {
+            YAML::Node block;
+            block["type"] = "HHT";
+            block["rel_tolerance"] = S::kRelTolerance;
+            block["abs_tolerance_states"] = S::kAbsToleranceStates;
+            block["abs_tolerance_multipliers"] = S::kAbsToleranceMultipliers;
+            block["max_iterations"] = S::kMaxIterations;
+            block["use_stepsize_control"] = S::kStepSizeControl;
+            block["use_modified_newton"] = S::kModifiedNewton;
+            sim_node["integrator"] = block;
+            seastack::infra::debug::LogDebug(
+                "simulation.integrator not given: using the default (HHT, modified Newton)");
+        }
+        return;
+    }
+    if (integrator.IsMap() && integrator["type"]) {
+        std::string type = integrator["type"].as<std::string>();
+        std::transform(type.begin(), type.end(), type.begin(), [](unsigned char c) { return std::toupper(c); });
+        if (type == "HHT") {
+            if (!integrator["use_modified_newton"]) {
+                integrator["use_modified_newton"] = S::kModifiedNewton;
+                seastack::infra::debug::LogDebug(
+                    "simulation.integrator.use_modified_newton not given: using the default (true)");
+            }
+            if (!integrator["use_stepsize_control"]) {
+                integrator["use_stepsize_control"] = S::kStepSizeControl;
+                seastack::infra::debug::LogDebug(
+                    "simulation.integrator.use_stepsize_control not given: using the default (true)");
+            }
+        }
+    }
+}
 
 static std::shared_ptr<::chrono::ChBody> FindBodyByName(::chrono::ChSystem& system,
                                                         const std::string& name) {
@@ -285,6 +334,7 @@ static std::shared_ptr<::chrono::ChSystem> InitializeChronoSystem(
 
         auto sim_node = sim_yaml["simulation"];
         if (sim_node && sim_node["contact_method"]) {
+            ApplyDefaultSolverKeys(sim_node, timing.time_step_explicit);
             if (sim_node["time_step"] && sim_node["integrator"] && !sim_node["integrator"]["time_step"])
                 sim_node["integrator"]["time_step"] = sim_node["time_step"];
             parser.LoadSolverData(sim_node);

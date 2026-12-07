@@ -5,6 +5,7 @@
 #include <seastack/hydro/waves/component_sampler.h>
 #include <seastack/hydro/waves/linear_directional_wave_field.h>
 #include <seastack/infra/logging.h>
+#include <seastack/adapters/chrono/solver_defaults.h>
 
 #include <chrono/physics/ChBodyEasy.h>
 #include <chrono/physics/ChSystemNSC.h>
@@ -55,8 +56,7 @@ int main(int argc, char* argv[]) {
 
     system.SetGravitationalAcceleration(ChVector3d(0.0, 0.0, -9.81));
     double timestep = 0.01;
-    system.SetTimestepperType(ChTimestepper::Type::HHT);
-    system.SetSolverType(ChSolver::Type::GMRES);
+    seastack::chrono::SetDefaultSolverScheme(system);
     auto integrator = std::dynamic_pointer_cast<ChTimestepperImplicit>(system.GetTimestepper());
     if (!integrator) {
         std::cerr << "ERROR: the time stepper is not an implicit integrator" << std::endl;
@@ -67,7 +67,7 @@ int main(int argc, char* argv[]) {
     // force, roll moment and yaw moment in the prismatic joint are close to zero
     // (about 1e-3 N m in yaw, against 1e6 N m in pitch). With Chrono's default
     // of 1e-10, such a component has to converge to about 1e-10 when it passes
-    // through zero, which the iterative solver does not reach. The step is then
+    // through zero, which an iterative solver such as GMRES (used here before SPARSE_LU) does not reach. The step is then
     // halved, and after enough halvings the run stops with "Reached minimum
     // allowable step size". The tolerance on the accelerations keeps Chrono's
     // default value.

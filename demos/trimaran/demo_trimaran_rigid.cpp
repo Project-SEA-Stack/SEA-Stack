@@ -48,7 +48,7 @@ constexpr std::array<double, 6> kCenterLinearDamping = {0.0, 0.0, 1.0e5, 1.0e6, 
 constexpr std::array<double, 6> kOutriggerLinearDamping = {0.0, 0.0, 5.0e4, 2.0e5, 2.0e5, 0.0};
 
 void ApplyRigidArmSolverSettings(ChSystemSMC& system) {
-    // Mechanism + hydro: LU with HHT step-size control off avoids some stiff KKT / sub-step issues.
+    // Mechanism + hydro: LU with HHT, modified Newton and step-size control (the SEA-Stack defaults), tighter Newton tolerances.
     system.SetTimestepperType(ChTimestepper::Type::HHT);
     system.SetSolverType(ChSolver::Type::SPARSE_LU);
 
@@ -57,11 +57,12 @@ void ApplyRigidArmSolverSettings(ChSystemSMC& system) {
         return;
     }
     hht->SetAlpha(-0.2);
-    hht->SetJacobianUpdateMethod(ChTimestepperImplicit::JacobianUpdate::EVERY_ITERATION);
+    // Modified Newton (Jacobian and factorisation once per step), the SEA-Stack default.
+    hht->SetJacobianUpdateMethod(ChTimestepperImplicit::JacobianUpdate::EVERY_STEP);
     hht->SetRelTolerance(1e-6);
     hht->SetMaxIters(180);
     hht->SetAbsTolerances(1e-6, 1e-4);
-    hht->SetStepControl(false);
+    hht->SetStepControl(true);
 }
 
 // Revolute axis: world +X (longitudinal); Chrono default revolute is Z, rotated by pi/2 about Y.

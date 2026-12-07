@@ -16,6 +16,7 @@
 
 #include <seastack/adapters/chrono/hydro_system.h>
 #include <seastack/adapters/chrono/setup_from_yaml.h>
+#include <seastack/adapters/chrono/solver_defaults.h>
 
 #include <chrono/physics/ChBody.h>
 #include <chrono/physics/ChLinkLock.h>
@@ -92,7 +93,7 @@ RunResult Run(const std::string& yaml, const std::string& tag) {
     chrono::ChSystemNSC sys;
     sys.SetGravitationalAcceleration(chrono::ChVector3d(0, 0, -9.81));
     // The added-mass load adds a mass matrix block, which PSOR cannot handle.
-    sys.SetSolverType(chrono::ChSolver::Type::GMRES);
+    seastack::chrono::UseDefaultSolver(sys);
 
     auto ground = chrono_types::make_shared<chrono::ChBody>();
     ground->SetName("ground");
