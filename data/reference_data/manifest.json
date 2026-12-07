@@ -1,11 +1,11 @@
 {
   "schema_version": "1.0",
-  "tag": "v1.0.0",
-  "git_commit": "29a6f069a306a63f1fe886c51c92e0a58050e07c",
-  "git_commit_short": "29a6f06",
-  "git_describe": "v1.0.0-beta.4-15-g29a6f06-dirty",
+  "tag": "lagfix-solver-defaults",
+  "git_commit": "3ddba0b9f79565412a11f69512eba6f0c67bd59d",
+  "git_commit_short": "3ddba0b",
+  "git_describe": "v1.2.0-63-g3ddba0b9-dirty",
   "git_dirty": true,
-  "generated_at": "2026-10-01T12:23:25Z",
+  "generated_at": "2026-12-07T10:38:43Z",
   "platform": "Windows 11 (AMD64)",
   "compiler": "unknown",
   "build_type": "Release",
@@ -19,7 +19,7 @@
         "Time (s)",
         "Heave (m)"
       ],
-      "md5": "0217cb134054190d738fd03b1968f0fc"
+      "md5": "608f10164c846e0d569c9faba2486e01"
     },
     "sphere/ss_ref_sphere_decay_ss.txt": {
       "source_result": "results_sphere_decay_ss.txt",
@@ -28,7 +28,7 @@
         "Time (s)",
         "Heave (m)"
       ],
-      "md5": "c8c5ac279114fc3693918ef307ba8300"
+      "md5": "6c9293702bcb9fc189de914178510894"
     },
     "sphere/ss_ref_sphere_irreg_waves.txt": {
       "source_result": "results_sphere_irreg_waves.txt",
@@ -37,7 +37,7 @@
         "Time (s)",
         "Heave (m)"
       ],
-      "md5": "fd2abcdf1dfc0a79749f00577def5a31"
+      "md5": "642269d4408ca83e64c595a1e9b2b9a4"
     },
     "sphere/ss_ref_sphere_irreg_waves_ss.txt": {
       "source_result": "results_sphere_irreg_waves_ss.txt",
@@ -46,7 +46,7 @@
         "Time (s)",
         "Heave (m)"
       ],
-      "md5": "a2e2e864442d1d3fb78b04c88e401ded"
+      "md5": "c22cd2a64fbe50fdae15b74577b406d8"
     },
     "sphere/ss_ref_sphere_irreg_waves_eta.txt": {
       "source_result": "results_sphere_irreg_waves_eta.txt",
@@ -55,7 +55,7 @@
         "Time (s)",
         "Heave (m)"
       ],
-      "md5": "fdd8c5e12d5714108752602f95078b09"
+      "md5": "035dbffef6af0731424b249335376f8a"
     },
     "sphere/ss_ref_sphere_irreg_waves_eta_consistency.txt": {
       "source_result": "results_sphere_irreg_waves_eta_consistency.txt",
@@ -66,7 +66,7 @@
         "Heave_Eta (m)",
         "Difference (m)"
       ],
-      "md5": "637882ec701be440f9d09959631a7985"
+      "md5": "6c2801689871fc7033759131f2ed5982"
     },
     "sphere/ss_ref_sphere_reg_waves_1.txt": {
       "source_result": "results_sphere_reg_waves_1.txt",
@@ -75,7 +75,7 @@
         "Time (s)",
         "Heave (m)"
       ],
-      "md5": "25cff9c4cc13b55bb45e2735897bc9d8"
+      "md5": "3f82194b05a56603361681654e6c5ba8"
     },
     "sphere/ss_ref_sphere_reg_waves_2.txt": {
       "source_result": "results_sphere_reg_waves_2.txt",
@@ -84,7 +84,7 @@
         "Time (s)",
         "Heave (m)"
       ],
-      "md5": "756180350cec62fe30c0cdc0ded3f925"
+      "md5": "7c11e7ce45d71dfd4b5ff9c72ae1f805"
     },
     "sphere/ss_ref_sphere_reg_waves_3.txt": {
       "source_result": "results_sphere_reg_waves_3.txt",
@@ -93,7 +93,7 @@
         "Time (s)",
         "Heave (m)"
       ],
-      "md5": "1723752ad8e5caa2221562c879710f3a"
+      "md5": "8b3f36122fe781d8154effdf47d60653"
     },
     "sphere/ss_ref_sphere_reg_waves_4.txt": {
       "source_result": "results_sphere_reg_waves_4.txt",
@@ -102,7 +102,7 @@
         "Time (s)",
         "Heave (m)"
       ],
-      "md5": "98e228eef41d7b3283f8e57c3fce776a"
+      "md5": "bef554daa543fee3015b8ed0b75179c3"
     },
     "sphere/ss_ref_sphere_reg_waves_5.txt": {
       "source_result": "results_sphere_reg_waves_5.txt",
@@ -111,7 +111,7 @@
         "Time (s)",
         "Heave (m)"
       ],
-      "md5": "f52a49b075e7e2ad5f4d3745d138b098"
+      "md5": "6e2c0c06e94149932dd5d5cd665e0ec5"
     },
     "sphere/ss_ref_sphere_reg_waves_6.txt": {
       "source_result": "results_sphere_reg_waves_6.txt",
@@ -120,7 +120,7 @@
         "Time (s)",
         "Heave (m)"
       ],
-      "md5": "03e0872f19e21ccfb353418a336cf3fa"
+      "md5": "aab57fe499c604fb587ea0392e1297ac"
     },
     "sphere/ss_ref_sphere_reg_waves_7.txt": {
       "source_result": "results_sphere_reg_waves_7.txt",
@@ -129,7 +129,7 @@
         "Time (s)",
         "Heave (m)"
       ],
-      "md5": "fde5c1a90469a46bdcf042279a81ea4a"
+      "md5": "1937f3966e3a9dc0740c0db1146f310d"
     },
     "sphere/ss_ref_sphere_reg_waves_8.txt": {
       "source_result": "results_sphere_reg_waves_8.txt",
@@ -138,7 +138,7 @@
         "Time (s)",
         "Heave (m)"
       ],
-      "md5": "2b34a863d6b36d3dab0cb6ea68b0fdb5"
+      "md5": "8c13336deff747cb0e8ecdd4d051a84d"
     },
     "sphere/ss_ref_sphere_reg_waves_9.txt": {
       "source_result": "results_sphere_reg_waves_9.txt",
@@ -147,7 +147,7 @@
         "Time (s)",
         "Heave (m)"
       ],
-      "md5": "3985bf7afbae0d25c50c88a6ef1841f5"
+      "md5": "c030e6abe1d2e9aa32843eff82960307"
     },
     "sphere/ss_ref_sphere_reg_waves_10.txt": {
       "source_result": "results_sphere_reg_waves_10.txt",
@@ -156,7 +156,7 @@
         "Time (s)",
         "Heave (m)"
       ],
-      "md5": "553de5ff5bcd41b7cc1172d5f9e34213"
+      "md5": "ece6e8815d566826702fcdfae60ee1d6"
     },
     "oswec/ss_ref_oswec_decay.txt": {
       "source_result": "results_oswec_decay.txt",
@@ -165,7 +165,7 @@
         "Time (s)",
         "Flap Rotation y (radians)Flap Rotation y (degrees)"
       ],
-      "md5": "bdfaaa49a72af96261222d50ef950f10"
+      "md5": "67c6714d819564b07c788d4dea154d7e"
     },
     "oswec/ss_ref_oswec_decay_ss.txt": {
       "source_result": "results_oswec_decay_ss.txt",
@@ -174,7 +174,7 @@
         "Time (s)",
         "Flap Rotation y (radians)Flap Rotation y (degrees)"
       ],
-      "md5": "2a146b120db7063c52345a44eefb38ee"
+      "md5": "9c725782f6cb6afa24957e0d0e722b6f"
     },
     "oswec/ss_ref_oswec_irreg_waves.txt": {
       "source_result": "results_oswec_irreg_waves.txt",
@@ -183,7 +183,7 @@
         "Time (s)",
         "Flap Rotation y (radians)Flap Rotation y (degrees)"
       ],
-      "md5": "13bc618d4825ae6724535285734f8199"
+      "md5": "60e75fdb758ad71250360875f0d08de8"
     },
     "oswec/ss_ref_oswec_irreg_waves_ss.txt": {
       "source_result": "results_oswec_irreg_waves_ss.txt",
@@ -192,7 +192,7 @@
         "Time (s)",
         "Flap Rotation y (radians)Flap Rotation y (degrees)"
       ],
-      "md5": "69102605c38c8821af8c80e3be6e9054"
+      "md5": "42a6e8796e0036cbec1e55b69951d663"
     },
     "oswec/ss_ref_oswec_reg_waves_1.txt": {
       "source_result": "results_oswec_reg_waves_1.txt",
@@ -201,7 +201,7 @@
         "Time (s)",
         "Pitch (rads)"
       ],
-      "md5": "a05da45a95b8759e7e78a85585c92172"
+      "md5": "de56d91335f8665ef16a99c3beeebcaa"
     },
     "oswec/ss_ref_oswec_reg_waves_2.txt": {
       "source_result": "results_oswec_reg_waves_2.txt",
@@ -210,7 +210,7 @@
         "Time (s)",
         "Pitch (rads)"
       ],
-      "md5": "d36c876f3b53f92ee71e8f71013fd18f"
+      "md5": "e0f5e383be10cef3d14c873880d2e23b"
     },
     "oswec/ss_ref_oswec_reg_waves_3.txt": {
       "source_result": "results_oswec_reg_waves_3.txt",
@@ -219,7 +219,7 @@
         "Time (s)",
         "Pitch (rads)"
       ],
-      "md5": "d0a848058b984177e7e1e865f1776e20"
+      "md5": "67318d1880c6c6daf2e9f79a3fed4496"
     },
     "oswec/ss_ref_oswec_reg_waves_4.txt": {
       "source_result": "results_oswec_reg_waves_4.txt",
@@ -228,7 +228,7 @@
         "Time (s)",
         "Pitch (rads)"
       ],
-      "md5": "736f3668f0671bc4103e092bad83777b"
+      "md5": "5934898c9b7d2a9f54f586da54fe5632"
     },
     "oswec/ss_ref_oswec_reg_waves_5.txt": {
       "source_result": "results_oswec_reg_waves_5.txt",
@@ -237,7 +237,7 @@
         "Time (s)",
         "Pitch (rads)"
       ],
-      "md5": "5196fe90bf9cb9a274b69df30b5a0dc0"
+      "md5": "930c6fe2a0d71442bb95fad5f300808b"
     },
     "oswec/ss_ref_oswec_reg_waves_6.txt": {
       "source_result": "results_oswec_reg_waves_6.txt",
@@ -246,7 +246,7 @@
         "Time (s)",
         "Pitch (rads)"
       ],
-      "md5": "db18f2102957212466a87dfa9de0d2ed"
+      "md5": "ed10e3b6eb73bb30660c0e1deac86dec"
     },
     "oswec/ss_ref_oswec_reg_waves_7.txt": {
       "source_result": "results_oswec_reg_waves_7.txt",
@@ -255,7 +255,7 @@
         "Time (s)",
         "Pitch (rads)"
       ],
-      "md5": "e2ef94fa8a9cbb1a3ec3bad6da8ca382"
+      "md5": "9366014473e1c0dbc465b6bf4dd3ec45"
     },
     "oswec/ss_ref_oswec_reg_waves_8.txt": {
       "source_result": "results_oswec_reg_waves_8.txt",
@@ -264,7 +264,7 @@
         "Time (s)",
         "Pitch (rads)"
       ],
-      "md5": "8c2daa478f8506ef254a15e5fe9a46cd"
+      "md5": "9e1c7f134adc63bbc26ab4c66f7155ca"
     },
     "oswec/ss_ref_oswec_reg_waves_9.txt": {
       "source_result": "results_oswec_reg_waves_9.txt",
@@ -273,7 +273,7 @@
         "Time (s)",
         "Pitch (rads)"
       ],
-      "md5": "ee936c4d8fb6b258fc8bb76ef9495fbf"
+      "md5": "b3334dc3a8b4fef6a5fdec330da669ad"
     },
     "oswec/ss_ref_oswec_reg_waves_10.txt": {
       "source_result": "results_oswec_reg_waves_10.txt",
@@ -282,7 +282,7 @@
         "Time (s)",
         "Pitch (rads)"
       ],
-      "md5": "78dc186056bcae83eab82a0a4b5a2573"
+      "md5": "743b001801f0a9ada48630126ff4184f"
     },
     "oswec/ss_ref_oswec_reg_waves_11.txt": {
       "source_result": "results_oswec_reg_waves_11.txt",
@@ -291,7 +291,7 @@
         "Time (s)",
         "Pitch (rads)"
       ],
-      "md5": "ce69ead5fb21a30c537e86888686a3d4"
+      "md5": "497243fa31125df8d43922119f6ef2e5"
     },
     "oswec/ss_ref_oswec_reg_waves_12.txt": {
       "source_result": "results_oswec_reg_waves_12.txt",
@@ -300,7 +300,7 @@
         "Time (s)",
         "Pitch (rads)"
       ],
-      "md5": "b5673fda0c98deba71b3ed4d53ac3f35"
+      "md5": "ca39c7e220bfd6e620e955197cfe192a"
     },
     "oswec/ss_ref_oswec_reg_waves_13.txt": {
       "source_result": "results_oswec_reg_waves_13.txt",
@@ -309,7 +309,7 @@
         "Time (s)",
         "Pitch (rads)"
       ],
-      "md5": "ab969fa498b1c9535e9ad7cfd4ce2a61"
+      "md5": "8c66c71576c78a5860d69da8d19c5e9e"
     },
     "oswec/ss_ref_oswec_reg_waves_14.txt": {
       "source_result": "results_oswec_reg_waves_14.txt",
@@ -318,7 +318,7 @@
         "Time (s)",
         "Pitch (rads)"
       ],
-      "md5": "653b17025e7e63f8b2ea29a92c77ef5c"
+      "md5": "aabf54ebe25e00ee55b84738a4ccefb2"
     },
     "oswec/ss_ref_oswec_reg_waves_15.txt": {
       "source_result": "results_oswec_reg_waves_15.txt",
@@ -327,7 +327,7 @@
         "Time (s)",
         "Pitch (rads)"
       ],
-      "md5": "1194ff56487259b9ed0f82ac3bd9c053"
+      "md5": "1c01e14ce8250720c75b44d2187f226e"
     },
     "oswec/ss_ref_oswec_reg_waves_16.txt": {
       "source_result": "results_oswec_reg_waves_16.txt",
@@ -336,7 +336,7 @@
         "Time (s)",
         "Pitch (rads)"
       ],
-      "md5": "4894036ac15e431d079ad8224b10d815"
+      "md5": "419e42fe71012ab3810d924bf2088f21"
     },
     "f3of/ss_ref_f3of_decay_c1.txt": {
       "source_result": "results_f3of_decay_c1.txt",
@@ -345,7 +345,7 @@
         "Time (s)",
         "Base Surge (m)Base Pitch (radians)Flap Fore Pitch (radians)Flap Aft Pitch (radians)"
       ],
-      "md5": "f3ddf4065948821e56308f2e90a8b14c"
+      "md5": "a86193feb298b42a3e7af657e22a553c"
     },
     "f3of/ss_ref_f3of_decay_c2.txt": {
       "source_result": "results_f3of_decay_c2.txt",
@@ -354,7 +354,7 @@
         "Time (s)",
         "Base Surge (m)Base Pitch (radians)Flap Fore Pitch (radians)Flap Aft Pitch (radians)"
       ],
-      "md5": "50997b1bd0ef4100d43b813396846b0b"
+      "md5": "692be906c546e7cec553dfaeea0597a3"
     },
     "f3of/ss_ref_f3of_decay_c3.txt": {
       "source_result": "results_f3of_decay_c3.txt",
@@ -363,7 +363,7 @@
         "Time (s)",
         "Base Surge (m)Base Pitch (radians)Flap Fore Pitch (radians)Flap Aft Pitch (radians)"
       ],
-      "md5": "c4d1c51419abf53346b1ea4c4024f01f"
+      "md5": "e8336b7566c17423a234cfb7064cfae6"
     },
     "rm3/ss_ref_rm3_decay.txt": {
       "source_result": "results_rm3_decay.txt",
@@ -372,7 +372,7 @@
         "Time (s)",
         "Float Heave (m) Plate Heave (m)"
       ],
-      "md5": "ceac7144bad38c1ce38b7422c8650c40"
+      "md5": "18b65f8a77270017f7c47453d89be6b6"
     },
     "rm3/ss_ref_rm3_reg_waves.txt": {
       "source_result": "results_rm3_reg_waves.txt",
@@ -381,7 +381,7 @@
         "Time (s)",
         "Float Heave (m) Plate Heave (m)Float Drift (x) (m)"
       ],
-      "md5": "b806c45dfaada4c3751df95768e51389"
+      "md5": "657f3283f3b4822e36fd578803493e0d"
     }
   }
 }
