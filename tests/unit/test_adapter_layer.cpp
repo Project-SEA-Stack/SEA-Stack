@@ -13,6 +13,8 @@
  *   5. ChronoForceAttacher: multi-body routing (correct body_num per DOF)
  *   6. ChronoForceAttacher: Chrono ChForce clone safety
  *   7. ChronoForceAttacher: destruction/lifecycle sanity
+ *   7b. ChronoForceAttacher: multi-body forces use every body's current
+ *       state (no one-step lag for bodies updated after the first)
  *   8. HydroSystemConfig: default values match expectations
  *   9. HydroSystem: immutability guard (setter after model construction)
  *
@@ -27,6 +29,7 @@
 #include <chrono/physics/ChSystemNSC.h>
 #include <chrono/core/ChQuaternion.h>
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <iostream>
@@ -478,6 +481,118 @@ static void TestDestructionLifecycle() {
 }
 
 // ════════════════════════════════════════════════════════════════════════
+// Test: multi-body forces are evaluated from every body's current state
+// ════════════════════════════════════════════════════════════════════════
+//
+// Identical, uncoupled bodies with a linear heave spring F_z = -k z, where z
+// is read from each body when the evaluator runs. Chrono scatters a new state
+// to the bodies one at a time, so a force evaluated during the update of the
+// first body would see the other bodies at their previous state (a one-step
+// lag that acts as negative damping k*dt). Checks:
+//   - identical bodies with identical initial conditions keep identical
+//     trajectories (any stepper);
+//   - with the default linearised Euler stepper (forces evaluated in the
+//     end-of-step scatter), the cached heave force and the force Chrono
+//     applies to each body equal -k z of that body's current position;
+//   - the evaluator is still called once per step.
+
+// Evaluator: heave spring on each body, from the body's position now.
+struct SpringEvaluator {
+    std::vector<std::shared_ptr<::chrono::ChBody>> bodies;
+    double stiffness = 0.0;
+    int call_count = 0;
+
+    BodyForces operator()(double /*time*/) {
+        ++call_count;
+        BodyForces forces(bodies.size());
+        for (size_t i = 0; i < bodies.size(); ++i) {
+            forces[i].force = Eigen::Vector3d(0.0, 0.0, -stiffness * bodies[i]->GetPos().z());
+            forces[i].moment = Eigen::Vector3d::Zero();
+        }
+        return forces;
+    }
+};
+
+static void RunCurrentStateCase(::chrono::ChTimestepper::Type stepper, int num_bodies,
+                                bool reverse_order, const std::string& label) {
+    constexpr double kStiffness = 100.0;  // [N/m]; mass 1 kg -> 10 rad/s
+    constexpr double kZ0 = 1.0;           // [m] initial heave offset
+    constexpr double kDt = 0.01;          // [s]
+    constexpr int kSteps = 50;
+
+    ::chrono::ChSystemNSC system;
+    system.SetGravitationalAcceleration(::chrono::ChVector3d(0, 0, 0));
+    system.SetTimestepperType(stepper);
+    auto bodies = MakeBodies(system, num_bodies);
+    for (auto& body : bodies) {
+        body->SetMass(1.0);
+        body->SetPos(::chrono::ChVector3d(0, 0, kZ0));
+    }
+    // The attacher's body order need not match Chrono's update order.
+    if (reverse_order) {
+        std::reverse(bodies.begin(), bodies.end());
+    }
+
+    SpringEvaluator eval;
+    eval.bodies = bodies;
+    eval.stiffness = kStiffness;
+    ChronoForceAttacher attacher(bodies, std::ref(eval));
+
+    const bool end_of_step_forces =
+        stepper == ::chrono::ChTimestepper::Type::EULER_IMPLICIT_LINEARIZED;
+    double max_traj_diff = 0.0;    // max |z_i - z_1| over the run [m]
+    double max_force_err = 0.0;    // max |F_cached - (-k z)| [N]
+    double max_applied_err = 0.0;  // max |F_applied - (-k z)| [N]
+    bool one_call_per_step = true;
+
+    for (int step = 0; step < kSteps; ++step) {
+        const int calls_before = eval.call_count;
+        system.DoStepDynamics(kDt);
+        if (step > 0 && end_of_step_forces && eval.call_count - calls_before != 1) {
+            one_call_per_step = false;
+        }
+        const double z_ref = bodies[0]->GetPos().z();
+        for (int i = 0; i < num_bodies; ++i) {
+            const double z = bodies[i]->GetPos().z();
+            max_traj_diff = std::max(max_traj_diff, std::abs(z - z_ref));
+            if (end_of_step_forces) {
+                const double expected = -kStiffness * z;
+                const double cached = attacher.CoordinateFuncForBody(i + 1, 2);
+                const double applied = bodies[i]->GetAppliedForce().z();
+                max_force_err = std::max(max_force_err, std::abs(cached - expected));
+                max_applied_err = std::max(max_applied_err, std::abs(applied - expected));
+            }
+        }
+    }
+
+    // The bodies are identical, so their trajectories must agree to round-off.
+    Check(max_traj_diff <= 1e-12,
+          label + ": identical bodies keep identical heave (max diff " +
+              std::to_string(max_traj_diff) + " m)");
+    if (end_of_step_forces) {
+        Check(max_force_err <= 1e-9,
+              label + ": cached heave force = -k z(current) for every body (max err " +
+                  std::to_string(max_force_err) + " N)");
+        Check(max_applied_err <= 1e-9,
+              label + ": applied heave force = -k z(current) for every body (max err " +
+                  std::to_string(max_applied_err) + " N)");
+        Check(one_call_per_step, label + ": one evaluator call per step");
+    }
+    Check(!attacher.HasDiverged(), label + ": no divergence");
+}
+
+static void TestMultiBodyForcesUseCurrentState() {
+    using Type = ::chrono::ChTimestepper::Type;
+    RunCurrentStateCase(Type::EULER_IMPLICIT_LINEARIZED, 2, false,
+                        "current state (2 bodies, linearised Euler)");
+    RunCurrentStateCase(Type::EULER_IMPLICIT_LINEARIZED, 3, true,
+                        "current state (3 bodies, reversed order, linearised Euler)");
+    RunCurrentStateCase(Type::EULER_IMPLICIT, 2, false,
+                        "current state (2 bodies, implicit Euler)");
+    std::cout << "  TestMultiBodyForcesUseCurrentState done\n";
+}
+
+// ════════════════════════════════════════════════════════════════════════
 // Test: HydroSystemConfig defaults
 // ════════════════════════════════════════════════════════════════════════
 static void TestHydroSystemConfigDefaults() {
@@ -547,6 +662,7 @@ int main() {
     TestMultiBodyRouting();
     TestChForceCloneSafety();
     TestDestructionLifecycle();
+    TestMultiBodyForcesUseCurrentState();
     TestHydroSystemConfigDefaults();
     TestHydroSystemConfigValueSemantics();
 
