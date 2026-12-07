@@ -24,6 +24,7 @@
 #include <seastack/hydro/waves/linear_directional_wave_field.h>
 #include <seastack/hydro/waves/wave_component.h>
 #include <seastack/hydro_io/h5_reader.h>
+#include <seastack/adapters/chrono/solver_defaults.h>
 
 #include <chrono/physics/ChBody.h>
 #include <chrono/physics/ChLinkLock.h>
@@ -74,14 +75,13 @@ double Duration(double omega) {
 
 void ConfigureSystem(ChSystemNSC& system) {
     system.SetGravitationalAcceleration(ChVector3d(0.0, 0.0, -9.81));
-    system.SetSolverType(ChSolver::Type::SPARSE_QR);
-    system.SetTimestepperType(ChTimestepper::Type::HHT);
+    seastack::chrono::SetDefaultSolverScheme(system);
     auto hht = std::static_pointer_cast<ChTimestepperHHT>(system.GetTimestepper());
     hht->SetAlpha(-0.2);
     hht->SetMaxIters(50);
     hht->SetRelTolerance(1e-6);
     hht->SetAbsTolerances(1e-6, 1e2);
-    hht->SetStepControl(false);
+    hht->SetStepControl(true);
 }
 
 bool RunCase(const std::string& h5, RadiationMethod method, double omega, const std::string& path) {

@@ -16,14 +16,15 @@ simulation:
     max_iterations: 50
     # Adaptive step helps long multibody + MoorDyn runs (see 5SA spreading stability notes).
     use_stepsize_control: true
-    use_modified_newton: false
+    use_modified_newton: true
 
   # SPARSE_LU: direct solver, gives exact solutions at each Newton iteration.
   # Recommended for constrained multi-body systems (e.g., 5-body articulated 5SA)
   # where GMRES may silently return poor solutions if it fails to converge.
-  # For larger systems (>10 bodies), consider GMRES with diagonal preconditioner.
   solver:
     type: SPARSE_LU
+    lock_sparsity_pattern: false
+    use_sparsity_pattern_learner: true
 
   visualization:
     type: MODEL_FILE

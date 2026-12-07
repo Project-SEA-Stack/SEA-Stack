@@ -23,6 +23,7 @@
 #include <seastack/pto/linear_pto.h>
 #include <seastack/pto/hydraulic/rectified_hydraulic_pto.h>
 #include <seastack/control/pi_controller.h>
+#include <seastack/adapters/chrono/solver_defaults.h>
 
 #include <chrono/physics/ChBodyEasy.h>
 #include <chrono/physics/ChSystemNSC.h>
@@ -96,11 +97,10 @@ static RunResultLinear run_linear_pto(
     ChSystemNSC system;
     system.SetGravitationalAcceleration(ChVector3d(0.0, 0.0, -9.81));
     double timestep = 0.01;
-    system.SetTimestepperType(ChTimestepper::Type::HHT);
-    system.SetSolverType(ChSolver::Type::SPARSE_LU);
+    seastack::chrono::SetDefaultSolverScheme(system);
 
     if (auto integ = std::dynamic_pointer_cast<ChTimestepperImplicit>(system.GetTimestepper())) {
-        integ->SetStepControl(false);
+        integ->SetStepControl(true);
         integ->SetMaxIters(50);
     }
 
@@ -178,11 +178,10 @@ static RunResultHydraulic run_hydraulic_pto(
     ChSystemNSC system;
     system.SetGravitationalAcceleration(ChVector3d(0.0, 0.0, -9.81));
     double timestep = 0.01;
-    system.SetTimestepperType(ChTimestepper::Type::HHT);
-    system.SetSolverType(ChSolver::Type::SPARSE_LU);
+    seastack::chrono::SetDefaultSolverScheme(system);
 
     if (auto integ = std::dynamic_pointer_cast<ChTimestepperImplicit>(system.GetTimestepper())) {
-        integ->SetStepControl(false);
+        integ->SetStepControl(true);
         integ->SetMaxIters(50);
     }
 

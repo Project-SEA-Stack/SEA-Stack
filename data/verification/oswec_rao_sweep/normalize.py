@@ -4,8 +4,8 @@ Normalize OSWEC RAO WEC-Sim reference data.
 
 Raw input:
   raw/RAO_dat.xlsx  (sheet PTO_damping=0.0)
-    Columns: Wave Period (s), Pitch, RAO
-    RAO = Pitch / wave_height (0.01 m) in WEC-Sim convention.
+    Columns: Wave Period (s), Pitch (pitch amplitude, rad), RAO
+    RAO = Pitch / wave height (the 'Wave height (m)' column of the sheet) in WEC-Sim convention.
     Multiply by 2 to convert to amplitude-based RAO (rad/m).
 
 Output (normalized/):

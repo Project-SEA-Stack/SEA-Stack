@@ -126,6 +126,13 @@ class ChronoForceAttacher {
      * Called by Chrono's ChForce callbacks. Forces are computed once per
      * timestep via the ForceEvaluator and cached.
      *
+     * Chrono moves the bodies to a new state one body at a time and updates
+     * each body's forces as it goes. The evaluation is therefore deferred
+     * until every body has reached the new time, so that all bodies' forces
+     * come from their current state. Bodies that asked before then are given
+     * the provisional cached value and have their forces refreshed
+     * (ChBody::UpdateForces) right after the evaluation.
+     *
      * @param b Body index (1-based: body1 -> b=1).
      * @param dof_index DOF index (0-based: 0=surge, ..., 5=yaw).
      * @return Force component [N or N.m].
@@ -156,8 +163,20 @@ class ChronoForceAttacher {
     /// measured from these.
     std::vector<Eigen::Vector3d> start_positions_;
 
+    /// Time at which some bodies have asked for forces before every body
+    /// reached that time (evaluation deferred) [s].
+    double pending_time_ = 0.0;
+    bool has_pending_time_ = false;
+    /// Per body: served a provisional value at pending_time_; refreshed after
+    /// the evaluation.
+    std::vector<char> deferred_;
+    bool unsynced_warning_logged_ = false;
+
     void CheckBodyStateDivergence();
     void CheckForceValidity();
+    bool AllBodiesAtTime(double time) const;
+    void EvaluateAndCacheForces();
+    void RefreshDeferredBodies(int caller_index, double time);
 };
 
 }  // namespace seastack::chrono

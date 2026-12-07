@@ -64,11 +64,12 @@ void ApplyFeArmSolverSettings(ChSystemSMC& system) {
         return;
     }
     hht->SetAlpha(-0.2);
-    hht->SetJacobianUpdateMethod(ChTimestepperImplicit::JacobianUpdate::EVERY_ITERATION);
+    // Modified Newton (Jacobian and factorisation once per step), the SEA-Stack default.
+    hht->SetJacobianUpdateMethod(ChTimestepperImplicit::JacobianUpdate::EVERY_STEP);
     hht->SetRelTolerance(1e-6);
     hht->SetMaxIters(180);
     hht->SetAbsTolerances(1e-6, 1e-4);
-    hht->SetStepControl(false);
+    hht->SetStepControl(true);
 }
 
 // Beam: CHS geometry (OD, wall in m). Density kept at steel-like value for demo mass; E/G are a stiff

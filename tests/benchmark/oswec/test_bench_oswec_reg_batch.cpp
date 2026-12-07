@@ -16,6 +16,7 @@
 #include <seastack/hydro/waves/wave_component.h>
 #include <seastack/hydro/waves/component_sampler.h>
 #include <seastack/hydro/waves/linear_directional_wave_field.h>
+#include <seastack/adapters/chrono/solver_defaults.h>
 
 #include <chrono/physics/ChBodyEasy.h>
 #include <chrono/physics/ChSystemNSC.h>
@@ -50,7 +51,7 @@ seastack::bench::TrialResult RunCondition(
 
     ChSystemNSC system;
     system.SetGravitationalAcceleration(ChVector3d(0.0, 0.0, -9.81));
-    system.SetSolverType(ChSolver::Type::GMRES);
+    seastack::chrono::UseDefaultSolver(system);
 
     auto flap_body = chrono_types::make_shared<ChBodyEasyMesh>(
         flap_mesh, 1000, false, true, false);

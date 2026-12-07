@@ -92,6 +92,7 @@ ChronoForceAttacher::ChronoForceAttacher(
 
     int total_dofs = kDofPerBody * num_bodies_;
     total_force_.assign(total_dofs, 0.0);
+    deferred_.assign(num_bodies_, 0);
 
     if (!attach_forces_to_bodies_) {
         return;
@@ -244,18 +245,85 @@ double ChronoForceAttacher::CoordinateFuncForBody(int b, int dof_index) {
         return 0.0;
     }
 
-    if (bodies_[0]->GetChTime() == prev_time_) {
+    const double time = bodies_[b - 1]->GetChTime();
+    if (time == prev_time_) {
         return total_force_[body_num_offset + dof_index];
     }
 
-    prev_time_ = bodies_[0]->GetChTime();
+    // Chrono sets the new state and time on the bodies one at a time
+    // (ChAssembly::IntStateScatter / ChAssembly::Update), and each body
+    // updates its forces as soon as its own state is set. Until every body
+    // has reached `time`, some bodies still hold their previous state, so the
+    // evaluation waits for the last body. Bodies asking before then get the
+    // provisional cached value and are refreshed after the evaluation.
+    if (!AllBodiesAtTime(time)) {
+        if (!has_pending_time_ || pending_time_ == time) {
+            has_pending_time_ = true;
+            pending_time_ = time;
+            deferred_[b - 1] = 1;
+            return total_force_[body_num_offset + dof_index];
+        }
+        // An earlier deferred time never completed: some body is not being
+        // updated with the others. Evaluate with the state as it is rather
+        // than serve stale forces indefinitely.
+        if (!unsynced_warning_logged_) {
+            unsynced_warning_logged_ = true;
+            LOG_WARNING("ChronoForceAttacher: the bodies are not all at the same time (t="
+                << time << " s on body" << b << "); hydrodynamic forces are evaluated "
+                "with the bodies' states as they are. Check that every hydrodynamic "
+                "body is in the Chrono system.");
+        }
+    }
 
+    prev_time_ = time;
+    EvaluateAndCacheForces();
+    RefreshDeferredBodies(b - 1, time);
+    if (diverged_) {
+        return 0.0;
+    }
+
+    if (body_num_offset + dof_index < 0 || body_num_offset >= total_dofs) {
+        throw std::out_of_range("Accessing out-of-bounds index in CoordinateFuncForBody");
+    }
+
+    return total_force_[body_num_offset + dof_index];
+}
+
+bool ChronoForceAttacher::AllBodiesAtTime(double time) const {
+    for (const auto& body : bodies_) {
+        if (body->GetChTime() != time) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void ChronoForceAttacher::RefreshDeferredBodies(int caller_index, double time) {
+    // Only refresh when the evaluation completes the deferred time; after the
+    // unsynchronised fallback the deferred bodies are at another time.
+    const bool refresh = has_pending_time_ && pending_time_ == time;
+    has_pending_time_ = false;
+    for (int i = 0; i < num_bodies_; ++i) {
+        if (!deferred_[i]) {
+            continue;
+        }
+        deferred_[i] = 0;
+        // The caller is inside its own force update and reads the new cache.
+        // Other bodies' ComponentFuncs now hit the cache (time == prev_time_),
+        // so this does not call the evaluator again.
+        if (refresh && i != caller_index) {
+            bodies_[i]->UpdateForces(time, ::chrono::UpdateFlags::UPDATE_ALL_NO_VISUAL);
+        }
+    }
+}
+
+void ChronoForceAttacher::EvaluateAndCacheForces() {
     seastack::chrono::BuildSystemStateFromChronoBodies(bodies_, cached_state_);
 
     CheckBodyStateDivergence();
     if (diverged_) {
         std::fill(total_force_.begin(), total_force_.end(), 0.0);
-        return 0.0;
+        return;
     }
 
     SEASTACK_TRACE_ONCE(
@@ -276,15 +344,6 @@ double ChronoForceAttacher::CoordinateFuncForBody(int b, int dof_index) {
     }
 
     CheckForceValidity();
-    if (diverged_) {
-        return 0.0;
-    }
-
-    if (body_num_offset + dof_index < 0 || body_num_offset >= total_dofs) {
-        throw std::out_of_range("Accessing out-of-bounds index in CoordinateFuncForBody");
-    }
-
-    return total_force_[body_num_offset + dof_index];
 }
 
 }  // namespace seastack::chrono

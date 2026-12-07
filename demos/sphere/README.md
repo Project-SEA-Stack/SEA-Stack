@@ -22,7 +22,7 @@ using the sphere mesh and **`sphere.h5`** from the IEA OES Task 10-style setup
 
 ## What to tweak
 
-- **`timestep`**, **`simulationDuration`**, linear solver (`SPARSE_QR` in both).
+- **`timestep`**, **`simulationDuration`**, solver (`SPARSE_LU` with HHT, modified Newton and step-size control in both, the SEA-Stack default).
 - State-space: `StateSpaceOptions` in `demo_sphere_decay_ss.cpp` (`max_order`,
   `r2_threshold`).
 

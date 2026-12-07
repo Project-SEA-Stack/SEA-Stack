@@ -185,6 +185,10 @@ build_verification_test(oswec_decay_wecsim      oswec_decay_wecsim)
 build_rao_verification_test(oswec_rao_sweep   oswec_rao_sweep   oswec_reg_waves_full   oswec)
 if(SEASTACK_ENABLE_MOORING)
     build_verification_test(rm3_mooring  rm3_mooring)
+    # The run and its comparison read and write MoorDyn's output next to the shared
+    # input (data/demos/rm3/mooring/lines_rm3*.out), as does the RM3 mooring benchmark.
+    set_property(TEST test_verification_rm3_mooring test_verification_rm3_mooring_verification
+                 APPEND PROPERTY RESOURCE_LOCK rm3_moordyn_output)
 else()
     message(STATUS "  rm3_mooring skipped (requires SEASTACK_ENABLE_MOORING)")
 endif()

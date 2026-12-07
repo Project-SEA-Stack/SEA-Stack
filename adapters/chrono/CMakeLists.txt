@@ -11,6 +11,7 @@ add_library(seastack_chrono_adapter STATIC
     src/simulation_export.cpp
     src/model_yaml_link_coeffs.cpp
     src/helper.cpp
+    src/solver_defaults.cpp
     src/pto_chrono_adapter.cpp
     src/viz_extractor.cpp
     src/radiation_viz.cpp

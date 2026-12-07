@@ -15,6 +15,7 @@
 #include <seastack/hydro/waves/component_sampler.h>
 #include <seastack/hydro/waves/linear_directional_wave_field.h>
 #include <seastack/hydro/waves/eta_table_wave_field.h>
+#include <seastack/adapters/chrono/solver_defaults.h>
 
 #include <chrono/physics/ChBodyEasy.h>
 #include <chrono/physics/ChSystemNSC.h>
@@ -91,7 +92,7 @@ static RunResult run_convolution(const std::string& eta_path,
                                  double duration) {
     ChSystemNSC system;
     system.SetGravitationalAcceleration(ChVector3d(0.0, 0.0, -9.81));
-    system.SetSolverType(ChSolver::Type::SPARSE_QR);
+    seastack::chrono::UseDefaultSolver(system);
 
     auto ground = chrono_types::make_shared<ChBody>();
     system.AddBody(ground);
@@ -149,7 +150,7 @@ static RunResult run_dft(const std::string& eta_path,
                          double duration) {
     ChSystemNSC system;
     system.SetGravitationalAcceleration(ChVector3d(0.0, 0.0, -9.81));
-    system.SetSolverType(ChSolver::Type::SPARSE_QR);
+    seastack::chrono::UseDefaultSolver(system);
 
     auto ground = chrono_types::make_shared<ChBody>();
     system.AddBody(ground);

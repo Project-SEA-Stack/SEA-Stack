@@ -14,6 +14,7 @@
 
 #include <seastack/pto/hydraulic/rectified_hydraulic_pto.h>
 #include <seastack/control/pi_controller.h>
+#include <seastack/adapters/chrono/solver_defaults.h>
 
 #include <chrono/core/ChRealtimeStep.h>
 #include <chrono/physics/ChBodyEasy.h>
@@ -57,8 +58,7 @@ int main(int argc, char* argv[]) {
     ChSystemNSC system;
     system.SetGravitationalAcceleration(ChVector3d(0.0, 0.0, -9.81));
     double timestep = 0.01;
-    system.SetTimestepperType(ChTimestepper::Type::HHT);
-    system.SetSolverType(ChSolver::Type::SPARSE_LU);
+    seastack::chrono::SetDefaultSolverScheme(system);
     double simulationDuration = 120.0;
 
     std::shared_ptr<seastack::viz::UI> pui = seastack::viz::CreateUI(visualizationOn);

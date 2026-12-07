@@ -93,6 +93,40 @@ Each model follows this structure:
   signal_adapter.py Test signal extraction (used by test runner)
 ```
 
+## Solver settings
+
+Every `<name>.simulation.yaml` writes its solver settings out in full. The
+SEA-Stack default is the sparse direct solver with the HHT integrator,
+modified Newton (Jacobian and factorisation once per step) and HHT step-size
+control. Step-size control also makes Newton start from the previous
+acceleration, which removes most of the one-step lag in the hydrodynamic
+forces; at the shipped time steps it does not add steps:
+
+```yaml
+  integrator:
+    type: HHT
+    rel_tolerance: 1e-4
+    abs_tolerance_states: 1e-4
+    abs_tolerance_multipliers: 1e2
+    max_iterations: 50
+    use_stepsize_control: true
+    use_modified_newton: true
+
+  solver:
+    type: SPARSE_LU
+    lock_sparsity_pattern: false
+    use_sparsity_pattern_learner: true
+```
+
+HHT uses alpha = -0.2, which is not a YAML key. When a file with
+`contact_method` leaves out the `solver` block, `run_seastack` uses
+`SPARSE_LU`; when it leaves out the `integrator` block (and gives a time step),
+the block above; and when an HHT block leaves out `use_modified_newton` or
+`use_stepsize_control`, `true`.
+The crane demo keeps `EULER_IMPLICIT_LINEARIZED` with `SPARSE_LU` at a 1 ms step.
+Iterative solvers (`GMRES`, `MINRES`, `BICGSTAB`) and `SPARSE_QR` can return a
+wrong answer without an error on some models; use them only with a check
+against `SPARSE_LU`.
 ## Running the automated test suite
 
 The `tests\` folder (at the package root) contains Python scripts that run

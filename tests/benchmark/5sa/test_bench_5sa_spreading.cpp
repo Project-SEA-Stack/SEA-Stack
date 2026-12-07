@@ -24,6 +24,7 @@
 #include <string>
 
 #include <seastack/adapters/chrono/viz_extractor.h>
+#include <seastack/adapters/chrono/solver_defaults.h>
 
 #include "five_sa_model_setup.h"
 
@@ -67,7 +68,7 @@ int main(int argc, char* argv[]) {
 
         ChSystemNSC system;
         system.SetGravitationalAcceleration(ChVector3d(0.0, 0.0, -9.81));
-        system.SetSolverType(ChSolver::Type::SPARSE_QR);
+        seastack::chrono::UseDefaultSolver(system);
 
         auto five_sa = SetupFiveSaModel(system, DATADIR, "5sa_directional.h5");
 

@@ -1,0 +1,171 @@
+{
+  "generator": "generate_wecsim_reference.py (+ os_sweep.m, wecSimInputFile.m)",
+  "run_date": "2026-12-07T15:53:05+00:00",
+  "tool": "WEC-Sim",
+  "wecsim_describe": "v7.1.0-3-g0753b2e",
+  "wecsim_commit": "0753b2e47f2457c078751dcfe5d251d1767b80ab",
+  "wave_type": "regularCIC",
+  "solver": "ode4",
+  "dt_s": 0.03,
+  "ramp_time_s": 0.0,
+  "end_time_s": 2500.02,
+  "cic_end_time_s": 30.0,
+  "wave_height_m": 0.02,
+  "periods_s": [
+    4,
+    6,
+    8,
+    10,
+    12,
+    14,
+    16,
+    18,
+    18.5,
+    19,
+    19.25,
+    19.5,
+    20,
+    21,
+    22,
+    24
+  ],
+  "pto_damping": 0.0,
+  "pto_stiffness": 0.0,
+  "hydro_h5": "oswec.h5",
+  "hydro_h5_sha256": "abab25a34e582fab39a3b121fd8fdfb48e037c155f9aaee45659599f7d39f5bf",
+  "base": "fixed (OSWEC example constraint)",
+  "pitch_signal": "output.bodies(1).position(:,5)",
+  "extraction": "single-frequency DFT at the wave frequency over the last half of each record (mean removed), rao_extraction.extract_rao(steady_state_fraction=0.5)",
+  "xlsx_columns": "Pitch = pitch amplitude (rad); RAO = Pitch / wave height; normalize.py doubles RAO to rad per metre of wave amplitude",
+  "xlsx_sha256": "5176607baf144c999a3fd8908ffca6f7012ecec3ec5124423df34f62a7fa241a",
+  "periods": [
+    {
+      "period_s": 4,
+      "record_end_s": 2500.02,
+      "stationarity_ok": true,
+      "pitch_amplitude_rad": 0.0009602011527703305,
+      "rao_rad_per_m": 0.09602011527703305,
+      "record_sha256": "b1e688c10a375dcc52d6988e3177c12382a758000c8867b292269bee349b62cb"
+    },
+    {
+      "period_s": 6,
+      "record_end_s": 2500.02,
+      "stationarity_ok": true,
+      "pitch_amplitude_rad": 0.001789770564729143,
+      "rao_rad_per_m": 0.1789770564729143,
+      "record_sha256": "a9cda6787f54936f62abebef3ecf71f8b0a13dae667a12073c2c524477c8998d"
+    },
+    {
+      "period_s": 8,
+      "record_end_s": 2500.02,
+      "stationarity_ok": true,
+      "pitch_amplitude_rad": 0.002845926592457157,
+      "rao_rad_per_m": 0.2845926592457157,
+      "record_sha256": "4d414bc7592826be8087bd25916cb586775748d7bfabc128c03cea75fc1ce36e"
+    },
+    {
+      "period_s": 10,
+      "record_end_s": 2500.02,
+      "stationarity_ok": true,
+      "pitch_amplitude_rad": 0.004178303137616431,
+      "rao_rad_per_m": 0.4178303137616431,
+      "record_sha256": "69778a49bd8cb1cfa72843c3ef2e949ae359f6a62ce505dcb03cbffb55fc1c78"
+    },
+    {
+      "period_s": 12,
+      "record_end_s": 2500.02,
+      "stationarity_ok": true,
+      "pitch_amplitude_rad": 0.006084167380318409,
+      "rao_rad_per_m": 0.6084167380318409,
+      "record_sha256": "6f2ff7c9cb078148faa9a43cc44e8697aa3776eb0998ece4bc82a3b3d06c77e9"
+    },
+    {
+      "period_s": 14,
+      "record_end_s": 2500.02,
+      "stationarity_ok": true,
+      "pitch_amplitude_rad": 0.009226929998691256,
+      "rao_rad_per_m": 0.9226929998691257,
+      "record_sha256": "a3638f62682269af9f634993ec0f5f2dd199a24a831e110426f6d99329d04e02"
+    },
+    {
+      "period_s": 16,
+      "record_end_s": 2500.02,
+      "stationarity_ok": true,
+      "pitch_amplitude_rad": 0.015905152314058382,
+      "rao_rad_per_m": 1.5905152314058382,
+      "record_sha256": "7600335f7dd635fb7cb640a58a50a4aa33c818d716f86fb34fd837717342a81c"
+    },
+    {
+      "period_s": 18,
+      "record_end_s": 2500.02,
+      "stationarity_ok": true,
+      "pitch_amplitude_rad": 0.04112122047131095,
+      "rao_rad_per_m": 4.112122047131095,
+      "record_sha256": "164d11ec7efc546ce4da202c90b685fd8f53e8772d87c0bd461734acae76d186"
+    },
+    {
+      "period_s": 18.5,
+      "record_end_s": 2500.02,
+      "stationarity_ok": true,
+      "pitch_amplitude_rad": 0.06463410086176485,
+      "rao_rad_per_m": 6.463410086176485,
+      "record_sha256": "8a5c21a77d9c1448cb2f10383ec16ca2656e009612b4a3749c4585904c887dab"
+    },
+    {
+      "period_s": 19,
+      "record_end_s": 2500.02,
+      "stationarity_ok": true,
+      "pitch_amplitude_rad": 0.1470862247289422,
+      "rao_rad_per_m": 14.70862247289422,
+      "record_sha256": "6384c79c95beab8d09feb64b6a8c598a9eba5fe4a64370ffc823a50296452b45"
+    },
+    {
+      "period_s": 19.25,
+      "record_end_s": 2500.02,
+      "stationarity_ok": true,
+      "pitch_amplitude_rad": 0.16952747407061725,
+      "rao_rad_per_m": 16.952747407061725,
+      "record_sha256": "f14d9c6580643db57cf9a96a844c92f956dd498d9bfd6caf9ad9505fd5db3e22"
+    },
+    {
+      "period_s": 19.5,
+      "record_end_s": 2500.02,
+      "stationarity_ok": true,
+      "pitch_amplitude_rad": 0.13787897066908375,
+      "rao_rad_per_m": 13.787897066908375,
+      "record_sha256": "ebbcdf8d4e92db33ccb1842617d4a3bebabe8b4c38d21532cb4ae40da3420eba"
+    },
+    {
+      "period_s": 20,
+      "record_end_s": 2500.02,
+      "stationarity_ok": true,
+      "pitch_amplitude_rad": 0.07933017201239878,
+      "rao_rad_per_m": 7.933017201239878,
+      "record_sha256": "1d97faa4f198d3ba36e23d528f9d1829cb47a0562015591abd1d0133343fbc00"
+    },
+    {
+      "period_s": 21,
+      "record_end_s": 2500.02,
+      "stationarity_ok": true,
+      "pitch_amplitude_rad": 0.03673550292498995,
+      "rao_rad_per_m": 3.673550292498995,
+      "record_sha256": "4218199fd76b284f537b7a8977ace7896ab85d08c7654bab4231148fb9200db8"
+    },
+    {
+      "period_s": 22,
+      "record_end_s": 2500.02,
+      "stationarity_ok": true,
+      "pitch_amplitude_rad": 0.023688474256343652,
+      "rao_rad_per_m": 2.3688474256343652,
+      "record_sha256": "4ceffc573c689028b6f315f630bacc3ddc73e23381f3aca42e7e8a7d043b1043"
+    },
+    {
+      "period_s": 24,
+      "record_end_s": 2500.02,
+      "stationarity_ok": true,
+      "pitch_amplitude_rad": 0.01417700393790338,
+      "rao_rad_per_m": 1.417700393790338,
+      "record_sha256": "f3a0e986fa605d0dcde3a6bad344b0747131f8d6e9d82d0d6be66849394b2802"
+    }
+  ]
+}
