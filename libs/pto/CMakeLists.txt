@@ -7,6 +7,7 @@ add_library(seastack_pto STATIC
     src/hydraulic/hydraulic_cylinder.cpp
     src/hydraulic/hydraulic_accumulator.cpp
     src/hydraulic/hydraulic_motor.cpp
+    src/hydraulic/orifice_check_valve.cpp
     src/hydraulic/rectified_hydraulic_pto.cpp
 )
 add_library(SEAStack::PTO ALIAS seastack_pto)

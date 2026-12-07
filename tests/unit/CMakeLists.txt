@@ -257,6 +257,11 @@ build_unit_test(test_rectified_hydraulic_pto)
 target_link_libraries(test_rectified_hydraulic_pto PRIVATE SEAStack::PTO)
 set_tests_properties(test_rectified_hydraulic_pto PROPERTIES LABELS "unit;chrono-free")
 
+# Hydraulic PTO chamber bridge, accumulator reserve and limit policies (Chrono-free, HDF5-free)
+build_unit_test(test_hydraulic_chamber_bridge)
+target_link_libraries(test_hydraulic_chamber_bridge PRIVATE SEAStack::PTO)
+set_tests_properties(test_hydraulic_chamber_bridge PROPERTIES LABELS "unit;chrono-free")
+
 # External force modules (optional)
 if(TARGET seastack_external)
     add_executable(mock_external_module mock_external_module.cpp)

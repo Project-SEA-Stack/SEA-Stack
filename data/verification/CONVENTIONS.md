@@ -13,7 +13,9 @@ All quantities use SI units:
 | Time            | s      | Starting at 0                          |
 | Length / heave  | m      | Displacement relative to equilibrium   |
 | Angle / pitch   | rad    | Right-hand rule about Y axis           |
+| Velocity        | m/s    |                                        |
 | Force           | N      |                                        |
+| Pressure        | Pa     |                                        |
 | RAO (linear)    | m/m    | Dimensionless                          |
 | RAO (angular)   | rad/m  | **Not** deg/m                          |
 | Frequency       | rad/s  |                                        |
