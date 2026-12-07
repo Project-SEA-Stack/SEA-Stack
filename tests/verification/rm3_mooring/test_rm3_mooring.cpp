@@ -4,6 +4,7 @@
 
 #ifdef SEASTACK_HAVE_MOORDYN
 #include <seastack/mooring/moordyn_config.h>
+#include <seastack/adapters/chrono/solver_defaults.h>
 #endif
 
 #include <chrono/physics/ChBodyEasy.h>
@@ -52,11 +53,10 @@ int main(int argc, char* argv[]) {
         ChSystemNSC system;
         system.SetGravitationalAcceleration(ChVector3d(0.0, 0.0, -9.81));
         double timestep = 0.01;
-        system.SetTimestepperType(ChTimestepper::Type::HHT);
-        system.SetSolverType(ChSolver::Type::GMRES);
+        seastack::chrono::SetDefaultSolverScheme(system);
 
         if (auto integrator = std::dynamic_pointer_cast<ChTimestepperImplicit>(system.GetTimestepper())) {
-            integrator->SetStepControl(false);
+            integrator->SetStepControl(true);
             integrator->SetMaxIters(50);
         }
 

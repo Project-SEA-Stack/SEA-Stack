@@ -11,6 +11,7 @@
 
 #ifdef SEASTACK_HAVE_MOORDYN
 #include <seastack/mooring/moordyn_config.h>
+#include <seastack/adapters/chrono/solver_defaults.h>
 #endif
 
 #include <chrono/core/ChRealtimeStep.h>
@@ -47,8 +48,7 @@ int main(int argc, char* argv[]) {
     ChSystemNSC system;
     system.SetGravitationalAcceleration(ChVector3d(0.0, 0.0, -9.81));
     double timestep = 0.01;
-    system.SetTimestepperType(ChTimestepper::Type::HHT);
-    system.SetSolverType(ChSolver::Type::SPARSE_LU);
+    seastack::chrono::SetDefaultSolverScheme(system);
     double simulationDuration = 300.0;
 
     std::shared_ptr<seastack::viz::UI> pui = seastack::viz::CreateUI(visualizationOn);

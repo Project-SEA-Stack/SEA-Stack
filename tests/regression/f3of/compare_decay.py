@@ -11,6 +11,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "utilities"))
 from comparison_verdict import Verdict  # noqa: E402
 import numpy as np
 
+# The F3OF decay tests write their histories with 4 decimals, so a reference and a result that
+# differ by any amount can differ by one printed digit (1e-4) wherever a sample lies close to a
+# rounding boundary. Under the default HHT/Newton settings the base surge in c1 differs between
+# platforms by up to 1e-6 m (Newton tolerance level, 2e-7 of the 5 m amplitude), so the
+# maximum-error gate allows one printed digit plus margin rather than requiring identical digits.
+PRINTED_RESOLUTION = 1e-4
+MAX_ABS_LIMIT = 1.5 * PRINTED_RESOLUTION
+
 
 def compare(case, title, legacy_limits, plotted_channels):
     parser = argparse.ArgumentParser(description=title)
@@ -37,7 +45,7 @@ def compare(case, title, legacy_limits, plotted_channels):
         checks = [("rms", rms[i], limit)]
         if i in plotted_channels:
             # The historical plotted DOFs have an additional maximum-error gate.
-            values["max_limit"] = 1e-6
+            values["max_limit"] = MAX_ABS_LIMIT
             checks.append(("max_abs", maximum[i], values["max_limit"]))
             plot_title = title
             if len(plotted_channels) > 1:

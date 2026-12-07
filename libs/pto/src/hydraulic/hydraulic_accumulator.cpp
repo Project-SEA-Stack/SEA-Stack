@@ -16,10 +16,15 @@ constexpr double kMinGasFraction = 0.01;
 }  // namespace
 
 HydraulicAccumulator::HydraulicAccumulator(const AccumulatorParams& params)
-    : params_(params), oil_volume_(0.0) {
+    : params_(params), oil_volume_(params.initial_oil_volume) {
     detail::RequirePositive("HydraulicAccumulator", "total_volume", params_.total_volume);
     detail::RequirePositive("HydraulicAccumulator", "precharge_pressure", params_.precharge_pressure);
     detail::RequirePositive("HydraulicAccumulator", "gamma", params_.gamma);
+    // The initial state must be a valid state: no negative oil, gas volume left.
+    if (!std::isfinite(oil_volume_) || !(oil_volume_ >= 0.0) || !(oil_volume_ <= MaxOilVolume())) {
+        detail::RejectParameter("HydraulicAccumulator", "initial_oil_volume", oil_volume_,
+                                "in [0, 0.99 * total_volume]");
+    }
 }
 
 double HydraulicAccumulator::Pressure() const {

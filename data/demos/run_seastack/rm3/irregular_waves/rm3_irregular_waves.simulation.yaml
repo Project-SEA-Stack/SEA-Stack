@@ -14,14 +14,13 @@ simulation:
     abs_tolerance_states: 1e-4
     abs_tolerance_multipliers: 1e2
     max_iterations: 50
-    use_stepsize_control: false
-    use_modified_newton: false
+    use_stepsize_control: true
+    use_modified_newton: true
 
   solver:
-    type: GMRES
-    max_iterations: 100
-    tolerance: 1e-8
-    enable_diagonal_preconditioner: true
+    type: SPARSE_LU
+    lock_sparsity_pattern: false
+    use_sparsity_pattern_learner: true
 
   visualization:
     type: MODEL_FILE

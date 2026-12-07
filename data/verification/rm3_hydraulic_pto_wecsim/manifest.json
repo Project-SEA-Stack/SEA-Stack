@@ -1,0 +1,103 @@
+{
+  "schema_version": "1.0",
+  "model": "rm3_hydraulic_pto_wecsim",
+  "description": "RM3 hydraulic PTO (compressible-chamber bridge, WEC-Sim device data) against the WEC-Sim PTO-Sim case RM3_cHydraulic_PTO: open-loop replay of the WEC-Sim relative motion, and coupled RM3 in a regular wave",
+
+  "sources": [
+    {
+      "tool": "WEC-Sim",
+      "version": "WEC-Sim 0753b2e47f2457c078751dcfe5d251d1767b80ab, WEC-Sim_Applications d53d4d4c9eda2581f04204f5d394a6ef84bb099e, MATLAB R2026b (26.2.0.3433840, Update 1)",
+      "url": "https://github.com/WEC-Sim/WEC-Sim_Applications/tree/d53d4d4c9eda2581f04204f5d394a6ef84bb099e/PTO-Sim/RM3/RM3_cHydraulic_PTO",
+      "raw_files": [
+        "raw/wecsim/open_loop_irregular_dt0p01.csv",
+        "raw/wecsim/coupled_regular_dt0p005_every5.csv"
+      ],
+      "notes": "Extracted by extract_wecsim_ref.py on 2026-12-04 from signals.mat (the fields of the WEC-Sim output object) of the two runs below. The runs were made in copies of the application case; WEC-Sim and WEC-Sim_Applications had no local changes. The .mat files are not in the repository. Run-copy paths are relative to the archive of WEC-Sim runs in which they are kept.",
+      "runs": [
+        {
+          "role": "open loop",
+          "run_copy": "apps-ptosim-rm3-chydraulic/20261203-123909_ws0753b2e_appsd53d4d4",
+          "run_date": "2026-12-03T12:39:09+00:00",
+          "input_file": "wecSimInputFile.m as shipped, sha256 b0a417b372286956e4020cca2951c3a000b767089019ed7097262e48966bd5f3",
+          "overrides": "none",
+          "waves": "irregular, Pierson-Moskowitz, Hs 2.5 m, Tp 8 s, phaseSeed 1",
+          "b2b": 0,
+          "dt": 0.01,
+          "solver": "ode4",
+          "end_time": 400.0,
+          "ramp_time": 100.0,
+          "signals_mat_sha256": "d11f298abf259ace7009539818b5fea2e5e9b3c03c5f9098e2e95b2db98cb036",
+          "samples": 40001,
+          "raw_file": "raw/wecsim/open_loop_irregular_dt0p01.csv",
+          "samples_kept": "all (40001)"
+        },
+        {
+          "role": "coupled",
+          "run_copy": "rm3hyd-B4-reg-H2p5-T8-dt0p005-b2b1/20261203-233049_ws0753b2e_appsd53d4d4",
+          "run_date": "2026-12-03T23:30:49+00:00",
+          "input_file": "wecSimInputFile.m with the override appended, sha256 31549f16ff46de59a3b81cf3fa31b528f7d2777af6d8df390bb51d43406b107e",
+          "overrides": "waves = waveClass('regularCIC'); waves.height = 2.5; waves.period = 8; simu.b2b = 1; simu.dt = 0.005;",
+          "waves": "regularCIC, H 2.5 m, T 8 s",
+          "b2b": 1,
+          "dt": 0.005,
+          "solver": "ode4",
+          "end_time": 400.0,
+          "ramp_time": 100.0,
+          "signals_mat_sha256": "077d234bae085ae0940ba4edb3be46fbb07b104b99b87bf3e6c509adccce5bdd",
+          "samples": 80001,
+          "raw_file": "raw/wecsim/coupled_regular_dt0p005_every5.csv",
+          "samples_kept": "every 5th (16001, 0.025 s apart)"
+        }
+      ]
+    }
+  ],
+
+  "normalized_datasets": [
+    {
+      "file": "normalized/wecsim/open_loop_irregular.txt",
+      "original_source": "raw/wecsim/open_loop_irregular_dt0p01.csv",
+      "extraction_script": "normalize.py",
+      "extraction_date": "2026-12-04",
+      "format": "timeseries",
+      "quantity": "open_loop_pto_signals",
+      "units": {"time": "s", "RelDisp": "m", "RelVel": "m/s", "PtoForce": "N", "HpPressure": "Pa", "LpPressure": "Pa"},
+      "coordinate_frame": "global, Z-up; relative motion along the PTO line (z)",
+      "sign_convention": "RelDisp and RelVel are float minus plate, RelDisp from the initial position; PtoForce opposes positive RelVel (absorbed power = -PtoForce * RelVel)",
+      "transformations": [
+        "Comma-separated to space-delimited standard format, 7 significant digits",
+        "No sample dropped or resampled"
+      ],
+      "notes": "RelDisp and RelVel are also the input of the SEA-Stack open-loop replay."
+    },
+    {
+      "file": "normalized/wecsim/coupled_regular.txt",
+      "original_source": "raw/wecsim/coupled_regular_dt0p005_every5.csv",
+      "extraction_script": "normalize.py",
+      "extraction_date": "2026-12-04",
+      "format": "timeseries",
+      "quantity": "coupled_motions_and_pto_signals",
+      "units": {"time": "s", "FloatHeave": "m", "RelDisp": "m", "RelVel": "m/s", "PtoForce": "N", "HpPressure": "Pa", "LpPressure": "Pa"},
+      "coordinate_frame": "global, Z-up; relative motion along the PTO line (z)",
+      "sign_convention": "positive up; RelDisp and RelVel are float minus plate, RelDisp from the initial position; PtoForce opposes positive RelVel (absorbed power = -PtoForce * RelVel)",
+      "transformations": [
+        "Comma-separated to space-delimited standard format, 7 significant digits",
+        "FloatHeave = z of the float centre of gravity minus its initial value (-0.72 m)",
+        "No sample dropped or resampled (the raw file already holds every 5th WEC-Sim sample)"
+      ]
+    }
+  ],
+
+  "simulation_parameters": {
+    "comparison_window_s": [100.0, 400.0],
+    "wecsim_case": "PTO-Sim/RM3/RM3_cHydraulic_PTO: piston area 0.0378 m^2, xi_piston 35 m, pistonStroke 70 m, bulk modulus 1.86e9 Pa, initial chamber pressures 2.1333e7 Pa; check valves Cd 0.61, Amax 0.002 m^2, Amin 1e-8 m^2, pMax 1.5e6 Pa, pMin 0, rho 850 kg/m^3, k1 200; accumulators 8.5 m^3 at 2784.7 psi (HP) and 1392.4 psi (LP); motor 120 cm^3/rev, efficiencies 0.9 (volumetric) and 0.85 (mechanical); generator Ra, La, Ke, Jem, bShaft 0.8",
+    "wecsim_hydro_data": "WEC-Sim_Applications _Common_Input_Files/RM3/hydroData/rm3.h5, sha256 42f4012d2bea9f8ab85c41262af2f31e7e3abf5714c9ca76096a124c7d4f1ec0",
+    "seastack": {
+      "version": "base 0d1b3808f6bc1ac3be16f4f6698f841a9a8308fb plus the compressible-chamber bridge of the hydraulic PTO (BridgeModel::kCompressibleChambers, AccumulatorLimitPolicy::kConserveVolume, AccumulatorParams::initial_oil_volume)",
+      "parameter_set": "MatchedDefaults() in demos/rm3/rm3_hydraulic_pto_wecsim_configs.h: the WEC-Sim device data above; accumulator shells of 9.5 m^3 (HP) and 15 m^3 (LP) holding the WEC-Sim gas state on top of oil reserves of 1.0 and 6.5 m^3; PI torque controller kp 7.2 N m s/rad, ki 20 N m/rad, set-point 1000 rev/min; 20 PTO sub-steps",
+      "open_loop": "ComputeForce() on every WEC-Sim sample (0.01 s); generator torque 0 to 1000 N m",
+      "coupled": "float 725834 kg and plate 886691 kg in heave, regular wave H 2.5 m, T 8 s, cosine ramp 100 s, 400 s, step 0.005 s, Chrono HHT, frequency-domain excitation, radiation by RIRF convolution (the default); generator torque not limited from above",
+      "hydro_data": "data/demos/run_seastack/rm3/assets/hydroData/rm3.h5, sha256 8c703ef6c7c8363ced7da0a8405914eefec66deb28a0252e1b333e7f3c93a640 (not the same file as the WEC-Sim one)",
+      "multibody": "Project Chrono 10.0.0"
+    }
+  }
+}

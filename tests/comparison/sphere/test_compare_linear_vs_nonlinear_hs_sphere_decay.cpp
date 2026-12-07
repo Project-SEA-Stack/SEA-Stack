@@ -13,6 +13,7 @@
 #include <seastack/adapters/chrono/helper.h>
 #include <seastack/adapters/chrono/hydro_system.h>
 #include <seastack/hydro_io/h5_reader.h>
+#include <seastack/adapters/chrono/solver_defaults.h>
 
 #include <chrono/physics/ChBodyEasy.h>
 #include <chrono/physics/ChSystemNSC.h>
@@ -39,7 +40,7 @@ static RunResult run_linear(const std::string& h5, double z_eq, double z0,
     ChSystemNSC system;
     system.SetGravitationalAcceleration(ChVector3d(0.0, 0.0, -9.81));
     double timestep = 0.005;
-    system.SetSolverType(ChSolver::Type::SPARSE_QR);
+    seastack::chrono::UseDefaultSolver(system);
 
     auto ground = chrono_types::make_shared<ChBody>();
     system.AddBody(ground);
@@ -80,7 +81,7 @@ static RunResult run_nonlinear(const std::string& mesh,
     ChSystemNSC system;
     system.SetGravitationalAcceleration(ChVector3d(0.0, 0.0, -9.81));
     double timestep = 0.005;
-    system.SetSolverType(ChSolver::Type::SPARSE_QR);
+    seastack::chrono::UseDefaultSolver(system);
 
     auto ground = chrono_types::make_shared<ChBody>();
     system.AddBody(ground);

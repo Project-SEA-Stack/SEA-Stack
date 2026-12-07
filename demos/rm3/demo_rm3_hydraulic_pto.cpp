@@ -14,6 +14,7 @@
 
 #include <seastack/pto/hydraulic/rectified_hydraulic_pto.h>
 #include <seastack/control/pi_controller.h>
+#include <seastack/adapters/chrono/solver_defaults.h>
 
 #include <chrono/core/ChRealtimeStep.h>
 #include <chrono/physics/ChBodyEasy.h>
@@ -57,8 +58,7 @@ int main(int argc, char* argv[]) {
     ChSystemNSC system;
     system.SetGravitationalAcceleration(ChVector3d(0.0, 0.0, -9.81));
     double timestep = 0.01;
-    system.SetTimestepperType(ChTimestepper::Type::HHT);
-    system.SetSolverType(ChSolver::Type::SPARSE_LU);
+    seastack::chrono::SetDefaultSolverScheme(system);
     double simulationDuration = 120.0;
 
     std::shared_ptr<seastack::viz::UI> pui = seastack::viz::CreateUI(visualizationOn);
@@ -91,10 +91,16 @@ int main(int argc, char* argv[]) {
 
     // ── Hydraulic PTO ──────────────────────────────────────────────
 
-    // Parameters tuned for ideal-rectification v1 model.
-    // Larger accumulators and motor displacement compensate for the
-    // simplified flow path (no chamber-pressure gating).
-    seastack::pto::RectifiedHydraulicPTOParams pto_params{};
+    // Historical v1 demo circuit: ideal rectifier + ideal make-up, with its
+    // own 0.05 m^3 accumulators that start empty. This is pinned explicitly
+    // and is NOT the library default (ideal rectifier + conserve volume).
+    // It is not a closed circuit: oil is created or removed whenever an
+    // accumulator reaches a bound (PTODiagnostics::hp_makeup_volume etc.), so
+    // the result is not physical if the LP bound is hit.
+    // Parameters tuned for the ideal-rectification model. Larger accumulators
+    // and motor displacement compensate for the simplified flow path (no
+    // chamber-pressure gating).
+    auto pto_params = seastack::pto::IdealRectifierMakeUpParams();
     pto_params.cylinder.piston_area = 0.0378;  // m^2
 
     pto_params.hp_accumulator.total_volume       = 0.05;     // m^3

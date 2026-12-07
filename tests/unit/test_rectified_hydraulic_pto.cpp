@@ -18,8 +18,13 @@ static constexpr double kPi  = 3.14159265358979323846;
 
 static TestResults test_results;
 
+// These tests exercise the ideal-rectifier model with accumulators that start
+// empty and the ideal make-up policy (the behaviour the class had before the
+// default became kConserveVolume). The policy is pinned explicitly so that
+// they keep testing that model; the new default is tested in
+// test_hydraulic_chamber_bridge (test_defaults_and_presets).
 static RectifiedHydraulicPTOParams make_test_params() {
-    RectifiedHydraulicPTOParams p{};
+    RectifiedHydraulicPTOParams p = IdealRectifierMakeUpParams();
     p.cylinder.piston_area = 0.0378;
 
     p.hp_accumulator.total_volume       = 0.0085;

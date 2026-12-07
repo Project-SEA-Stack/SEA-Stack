@@ -35,6 +35,7 @@ __pycache__/
 
 # User-local config (contains machine-specific paths)
 build-config.json
+opencode.json
 
 # MoorDyn workaround: copied at configure time (upstream CMAKE_SOURCE_DIR defect).
 # /LICENSE.txt is MoorDyn's BSD-3, NOT the SEA-Stack project license.

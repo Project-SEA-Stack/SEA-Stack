@@ -136,6 +136,11 @@ set_tests_properties(${CTEST_RM3_TOPO} PROPERTIES
 build_comparison_test(oswec  compare_excitation_heading_oswec_irreg)
 
 build_comparison_test(rm3  compare_linear_vs_hydraulic_pto_rm3_irreg)
+# Context only (INFO): the v1 (ideal) and realistic hydraulic PTO parameter sets of the verification
+# harness side by side. The sets come from demos/rm3/rm3_hydraulic_pto_wecsim_configs.h.
+build_comparison_test(rm3  compare_ideal_vs_realistic_hydraulic_pto_rm3_irreg)
+target_include_directories(test_compare_ideal_vs_realistic_hydraulic_pto_rm3_irreg
+    PRIVATE "${CMAKE_SOURCE_DIR}/demos/rm3")
 build_comparison_test(rm3  compare_radiation_methods_rm3_reg)
 build_comparison_test(rm3  compare_nlfk_float_rm3_reg)
 

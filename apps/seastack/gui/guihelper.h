@@ -153,7 +153,10 @@ class UI {
      */
     ::chrono::ChSystem* GetSystem() const { return pSystem; }
 
-    bool simulationStarted = false;  // VSG viewer provides Start button
+    /// True while the simulation loop should step. A UI with no window has
+    /// no Start button, so it starts true and a headless run steps from the
+    /// first frame; a viewer with a Start button clears it until pressed.
+    bool simulationStarted = true;
 
     /// Requested playback speed [simulated s per wall s], set from the GUI.
     /// <= 0 means unlimited (step as fast as possible). Never changes dt.

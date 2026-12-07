@@ -1,6 +1,6 @@
 # SEA-Stack: Overview
 
-**Version:** v1.2.0
+**Version:** v1.3.0
 **Date:** November 2026
 
 The lists below describe the v1.2.0 release, "Scientific Correctness and

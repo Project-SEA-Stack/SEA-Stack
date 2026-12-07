@@ -17,6 +17,7 @@
 #include <seastack/adapters/chrono/hydro_system.h>
 #include <seastack/hydro/waves/component_sampler.h>
 #include <seastack/hydro/waves/linear_directional_wave_field.h>
+#include <seastack/adapters/chrono/solver_defaults.h>
 
 #include <chrono/physics/ChBody.h>
 #include <chrono/physics/ChLinkLock.h>
@@ -55,14 +56,13 @@ double Duration(double omega) { return kRampDuration + std::max(30.0 * CH_2PI / 
 
 void ConfigureSystem(ChSystemNSC& system) {
     system.SetGravitationalAcceleration(ChVector3d(0.0, 0.0, -kG));
-    system.SetSolverType(ChSolver::Type::SPARSE_LU);
-    system.SetTimestepperType(ChTimestepper::Type::HHT);
+    seastack::chrono::SetDefaultSolverScheme(system);
     auto hht = std::static_pointer_cast<ChTimestepperHHT>(system.GetTimestepper());
     hht->SetAlpha(-0.2);
     hht->SetMaxIters(50);
     hht->SetRelTolerance(1e-6);
     hht->SetAbsTolerances(1e-6, 1e2);
-    hht->SetStepControl(false);
+    hht->SetStepControl(true);
 }
 
 bool RunCase(const std::string& h5, const std::string& float_mesh, bool nlfk, double omega, double amplitude,

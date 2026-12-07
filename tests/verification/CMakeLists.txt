@@ -176,7 +176,7 @@ endfunction()
 # Register verification tests
 # ===========================================================================
 
-message(STATUS "Add SEA-Stack verification tests (ordered: sphere decay/rao, oswec decay/rao, rm3 mooring, f3of decay)")
+message(STATUS "Add SEA-Stack verification tests (ordered: sphere decay/rao, oswec decay/rao, rm3 mooring, rm3 hydraulic PTO, f3of decay)")
 
 build_verification_test(sphere_decay_multicode  sphere_decay_multicode)
 build_rao_verification_test(sphere_rao_sweep  sphere_rao_sweep  sphere_reg_waves_full  sphere)
@@ -185,9 +185,17 @@ build_verification_test(oswec_decay_wecsim      oswec_decay_wecsim)
 build_rao_verification_test(oswec_rao_sweep   oswec_rao_sweep   oswec_reg_waves_full   oswec)
 if(SEASTACK_ENABLE_MOORING)
     build_verification_test(rm3_mooring  rm3_mooring)
+    # The run and its comparison read and write MoorDyn's output next to the shared
+    # input (data/demos/rm3/mooring/lines_rm3*.out), as does the RM3 mooring benchmark.
+    set_property(TEST test_verification_rm3_mooring test_verification_rm3_mooring_verification
+                 APPEND PROPERTY RESOURCE_LOCK rm3_moordyn_output)
 else()
     message(STATUS "  rm3_mooring skipped (requires SEASTACK_ENABLE_MOORING)")
 endif()
+build_verification_test(rm3_hydraulic_pto_wecsim  rm3_hydraulic_pto_wecsim)
+# The parameter set compared with WEC-Sim is defined once, in the header shared
+# with the harness programs demo_rm3_hydraulic_pto_wecsim_replay and _matched.
+target_include_directories(test_rm3_hydraulic_pto_wecsim PRIVATE "${CMAKE_SOURCE_DIR}/demos/rm3")
 build_verification_test(f3of_decay_multicode    f3of_decay_multicode)
 
 # Reference-step CTest names (must match seastack_ctest_name rules above).
@@ -201,6 +209,7 @@ set(ALL_VERIFICATION_DEPENDS
 if(SEASTACK_ENABLE_MOORING)
     list(APPEND ALL_VERIFICATION_DEPENDS test_verification_rm3_mooring_verification)
 endif()
+list(APPEND ALL_VERIFICATION_DEPENDS test_verification_rm3_hydraulic_pto_wecsim_verification)
 list(APPEND ALL_VERIFICATION_DEPENDS test_verification_f3of_decay_multicode_verification)
 
 # The report gate requires a verdict from each registered group (one per line;

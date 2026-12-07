@@ -1,14 +1,21 @@
 {
   "schema_version": "1.0",
   "model": "oswec_rao_sweep",
-  "description": "OSWEC pitch RAO from WEC-Sim (16 wave periods, PTO damping = 0.0)",
+  "description": "OSWEC pitch RAO from WEC-Sim 7.1.0 (16 wave periods, PTO damping = 0.0)",
 
   "sources": [
     {
       "tool": "WEC-Sim",
+      "version": "7.1.0",
+      "commit": "0753b2e47f2457c078751dcfe5d251d1767b80ab",
+      "raw_files": ["raw/RAO_dat.xlsx", "raw/GENERATION.json"],
+      "notes": "Sheet PTO_damping=0.0, RAO column = Pitch / wave height. Generated on 7 December 2026 with generator/generate_wecsim_reference.py: regularCIC, ode4, dt 0.03 s, no ramp, 2500.02 s, wave height 0.02 m, last-half DFT, SEA-Stack oswec.h5 (sha256 abab25a3...). See README.md."
+    },
+    {
+      "tool": "WEC-Sim",
       "version": "unknown",
-      "raw_files": ["raw/RAO_dat.xlsx"],
-      "notes": "Sheet PTO_damping=0.0, RAO column = Pitch / wave_amplitude"
+      "raw_files": ["raw/legacy_2023/RAO_dat.xlsx"],
+      "notes": "Superseded reference (Excel file made on 26 May 2023; settings not recorded, not reproducible). Kept for provenance only; not read by normalize.py."
     }
   ],
 
