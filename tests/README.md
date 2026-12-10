@@ -1,6 +1,6 @@
 # SEA-Stack tests (user guide)
 
-Use this page to **verify an install** and **run the main test suites** after a pre-built package or a source build. Maintainer reference: [TEST_SUITES_REFERENCE.md](TEST_SUITES_REFERENCE.md) (CTest inventories, raw `ctest`, runners), [REPORTING_AND_PLOTS.md](REPORTING_AND_PLOTS.md) (reports and plots), [CONTRIBUTING.md](../CONTRIBUTING.md) (constraints), [data/verification/README.md](../data/verification/README.md) (verification data layout and normalization).
+Use this page to **verify an install** and **run the main test suites**. A pre-built package ships only the demo-case runner (`tests/RUN-TESTS.ps1` or `tests/RUN-TESTS.sh`, below). The CTest suites (unit, regression, verification, comparison, benchmark) and the verification data under `data/verification/` are not in the package: they need a source build. Maintainer reference: [TEST_SUITES_REFERENCE.md](TEST_SUITES_REFERENCE.md) (CTest inventories, raw `ctest`, runners), [REPORTING_AND_PLOTS.md](REPORTING_AND_PLOTS.md) (reports and plots), [CONTRIBUTING.md](../CONTRIBUTING.md) (constraints), [data/verification/README.md](../data/verification/README.md) (verification data layout and normalization).
 
 ## Verify your installation
 

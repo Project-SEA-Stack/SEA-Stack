@@ -86,6 +86,10 @@ vertices dominates.
   ignore the body's horizontal position. The mesh linear FK in section 6 uses
   the same assumption, so the subtraction is consistent with the BEM data.
   Bodies placed away from their BEM position get a startup warning (section 7).
+  The check runs once at the start of the run. If the body later drifts
+  horizontally, the BEM excitation and the subtracted mesh linear FK stay
+  phased at the BEM position, while the nonlinear pressure follows the hull.
+  See the drift limitation in section 11.
   The linear BEM forces are evaluated in the body's heading frame (world axes
   rotated by yaw; `heading_frame.h`), but the mesh linear FK stays at the BEM
   pose, so the subtraction is exact only at zero yaw.
@@ -215,6 +219,19 @@ $$\mathbf{F}_{\text{hydro}} = \mathbf{F}_{\text{rad}} + \mathbf{F}_{\text{exc,BE
 **What stays linear:** diffraction (inside the BEM excitation) and radiation,
 both about the mean position. This is the standard weakly nonlinear
 assumption; section 11 lists the validity limits.
+
+**Phase of the parts under horizontal drift.** The phase of the BEM excitation
+(Froude-Krylov plus diffraction) is $\varphi_i - \omega_i t$ and does not
+contain the body's horizontal position. The mesh linear FK that is subtracted
+is computed once, at the BEM pose. The incident pressure in the nonlinear FK
+integral, in contrast, is evaluated on the hull at its current pose. At the BEM
+position the subtraction and the linear FK in the BEM excitation cancel
+exactly. After a horizontal displacement $\Delta x$, the cancelling parts
+differ in phase by $k\,\Delta x$ per wave component. The residual is a spurious
+force of the order of $|k\,\Delta x|$ times the linear FK amplitude, and
+diffraction is still phased at the BEM position. This is a known limitation;
+a design change would be needed to remove it (for example, phasing the
+excitation and the subtraction at a slowly varying mean horizontal position).
 
 ## 7. Wiring per body
 
@@ -484,6 +501,17 @@ Any change goes through review and is recorded here.
   $\eta$ along the hull. Guidance will follow from U8.
 - **Long-wave model:** overpredicts wave pressure at depth by $e^{kd}$.
 - **Position:** bodies must sit at their BEM positions (section 4).
+- **Horizontal drift:** the start-up position check does not follow the body
+  during the run. The BEM excitation (including diffraction) and the subtracted
+  linear FK are phased at the BEM position for the whole run, but the nonlinear
+  FK pressure is integrated at the body's current position. If a body drifts
+  horizontally by more than a small fraction of the shortest wavelength
+  (lightly moored or free-floating bodies, or slow drift), the parts fall out of
+  phase and the total wave force contains a spurious component. No warning is
+  logged for this. As a guide, keep drift under 1% of the shortest wavelength,
+  restrain the body, or use `wetted_surface: calm_water` or `mean` for such
+  bodies. A nonlinear campaign on a drifting body should be checked against a
+  linear run before its results are relied on.
 
 ## 12. References
 
