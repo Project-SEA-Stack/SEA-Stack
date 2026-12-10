@@ -23,12 +23,12 @@ Each verification case follows this layout:
 |-----------|-------|---------|--------|
 | `rm3_mooring/` | RM3 | WEC-Sim/MoorDyn | Existing, manifest added |
 | `sphere_decay_multicode/` | Sphere | ProteusDS, InWave, Marin, NREL CFD, WavEC, HydroChrono | Normalized |
-| `sphere_rao_sweep/` | Sphere | InWave-HOTINT, InWave (Linear), Marin (Nonlinear), NREL (Nonlinear), ProteusDS (Linear), HydroChrono | Normalized |
+| `sphere_rao_sweep/` | Sphere | InWave-HOTINT, InWave (Linear), Marin (Nonlinear), NREL (Nonlinear), ProteusDS (Linear) | Normalized |
 | `oswec_decay_wecsim/` | OSWEC | WEC-Sim | Normalized |
 | `oswec_rao_sweep/` | OSWEC | WEC-Sim | Normalized |
 | `rm3_decay_wecsim/` | RM3 | WEC-Sim | Normalized (data only; not registered in CTest) |
 | `rm3_hydraulic_pto_wecsim/` | RM3 with hydraulic PTO | WEC-Sim (PTO-Sim) | Normalized |
-| `f3of_decay_multicode/` | F3OF | INW, WSM, WDN, PDS, HydroChrono | Normalized |
+| `f3of_decay_multicode/` | F3OF (floating three-body oscillating flap) | INW, WSM, WDN, PDS, HydroChrono (the comparison uses INW, WSM and WDN) | Normalized |
 
 ## Canonical conventions
 

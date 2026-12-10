@@ -82,13 +82,13 @@ Broader code-to-code comparisons. Tolerances are wider than regression.
 |------|-------|--------------|----------------------|-----------------|-----------|
 | `rm3_mooring` | rm3 | `test_rm3_mooring` | `test_verification_rm3_mooring` / `..._verification` | WEC-Sim/MoorDyn | Motions + fairleads |
 | `sphere_decay_multicode` | sphere | `test_sphere_decay_multicode` | `test_verification_sphere_decay_multicode` / `..._verification` | ProteusDS, InWave, Marin, NREL CFD, WavEC | Heave decay |
-| `sphere_rao_sweep` | sphere | `test_sphere_reg_waves_full` | `test_verification_sphere_rao_sweep_regression_data` then `test_verification_sphere_rao_sweep_verification` | SEA-Stack reference (10 conditions) | RAO |
+| `sphere_rao_sweep` | sphere | `test_sphere_reg_waves_full` | `test_verification_sphere_rao_sweep_regression_data` then `test_verification_sphere_rao_sweep_verification` | InWave (primary, linear), InWave-HOTINT, Marin (nonlinear), NREL (nonlinear), ProteusDS (linear); the `_regression_data` step runs SEA-Stack at the 10 conditions | RAO |
 | `sphere_rao_sweep_nl` | sphere | `test_sphere_rao_sweep_nl` | `test_verification_sphere_rao_sweep_nl` / `..._verification` | MARIN aNySIM and NREL WEC-Sim weakly nonlinear (IEA OES Task 10, S = H/(gT²) = 0.01, free and optimum PTO) | Heave RAO with nonlinear Froude-Krylov |
 | `oswec_decay_wecsim` | oswec | `test_oswec_decay_wecsim` | `test_verification_oswec_decay_wecsim` / `..._verification` | WEC-Sim | Pitch decay |
-| `oswec_rao_sweep` | oswec | `test_oswec_reg_waves_full` | `test_verification_oswec_rao_sweep_regression_data` then `test_verification_oswec_rao_sweep_verification` | SEA-Stack reference (16 conditions) | RAO |
+| `oswec_rao_sweep` | oswec | `test_oswec_reg_waves_full` | `test_verification_oswec_rao_sweep_regression_data` then `test_verification_oswec_rao_sweep_verification` | WEC-Sim pitch RAO; the `_regression_data` step runs SEA-Stack at the 16 conditions | RAO |
 | `rm3_decay_wecsim` | rm3 | — | — | WEC-Sim | (not registered in current CMake) |
 | `rm3_hydraulic_pto_wecsim` | rm3 | `test_rm3_hydraulic_pto_wecsim` | `test_verification_rm3_hydraulic_pto_wecsim` / `..._verification` | WEC-Sim PTO-Sim (`RM3_cHydraulic_PTO`) | Hydraulic PTO with the chamber bridge: open-loop replay of the WEC-Sim motion, and coupled regular wave (PTO force, accumulator pressures, absorbed power, motions) |
-| `f3of_decay_multicode` | f3of | `test_f3of_decay_multicode` | `test_verification_f3of_decay_multicode` / `..._verification` | INW, WSM, WDN, PDS | 4 DOF decay |
+| `f3of_decay_multicode` | f3of | `test_f3of_decay_multicode` | `test_verification_f3of_decay_multicode` / `..._verification` | InWave (INW), WEC-Sim (WSM) and WaveDyn (WDN) are compared. ProteusDS (PDS) and other stored datasets are kept under `data/verification/f3of_decay_multicode/` but the comparison script does not use them | F3OF (floating three-body oscillating flap: base plus fore and aft flaps), 4 DOF decay |
 
 ## Internal Method Comparison Tests
 
