@@ -138,11 +138,19 @@ class SeastackViewer : public OverlayBuilder {
     /// Vertex i = mesh vertex i, area-weighted vertex normals, colours `color`.
     static MeshArrays SharedArrays(const TriangleMesh& mesh, const Rgba& color);
 
+    /// What a PBR node writes. A translucent body shape is drawn twice,
+    /// kColorOnly then kDepthOnly; everything else is kSingle.
+    enum class PbrPass {
+        kSingle,     ///< colour and depth
+        kColorOnly,  ///< colour, depth-tested but without depth writes
+        kDepthOnly,  ///< depth, no colour
+    };
+
     /// PBR node drawing `arrays`. Alpha < 1 enables blending; `dynamic`
     /// marks the vertex, normal and colour arrays for per-frame updates;
     /// `on_top` disables the depth test (draw it after the rest of the scene).
     vsg::ref_ptr<vsg::Node> CreatePbrNode(const MeshArrays& arrays, const OverlayMaterial& material, bool dynamic,
-                                          bool on_top = false);
+                                          bool on_top = false, PbrPass pass = PbrPass::kSingle);
 
     /// x / y / z arrows (red / green / blue) of `length` [m] from the origin.
     vsg::ref_ptr<vsg::Node> CreateAxisTriad(double length);
@@ -178,6 +186,12 @@ class SeastackViewer : public OverlayBuilder {
     std::vector<vsg::ref_ptr<vsg::MatrixTransform>> body_transforms_;
     /// Child i = body_transforms_[i]; masks follow SetBodyVisible.
     vsg::ref_ptr<vsg::Switch> body_switch_;
+    /// Shapes with opacity < 1, drawn after all opaque bodies and before the
+    /// overlays. Entry i is the colour pass of body i and entry num_bodies_ + i
+    /// its depth pass, both posed like body_transforms_[i]; the switch children
+    /// are in the same order and their masks follow SetBodyVisible.
+    std::vector<vsg::ref_ptr<vsg::MatrixTransform>> translucent_transforms_;
+    vsg::ref_ptr<vsg::Switch> translucent_switch_;
     std::vector<char> body_visible_;
     /// Axis triads (hidden by default), drawn after everything else; one
     /// transform per body, posed like body_transforms_.
