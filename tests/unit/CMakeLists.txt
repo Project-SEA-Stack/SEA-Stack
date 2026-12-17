@@ -90,6 +90,24 @@ if(TARGET seastack_hydro_io)
         message(WARNING "Python 3 not found: test_bem_reader_inputs is not registered")
     endif()
 
+    # Excitation phase convention: shipped BEM files are exp(+i*omega*t); a
+    # conjugated copy (made with h5py) is flagged and stops Build().
+    build_unit_test(test_excitation_phase_convention)
+    target_link_libraries(test_excitation_phase_convention PRIVATE SEAStack::HydroIO)
+    target_compile_definitions(test_excitation_phase_convention PRIVATE "SEASTACK_SOURCE_DIR=\"${CMAKE_SOURCE_DIR}\"")
+    set_tests_properties(test_excitation_phase_convention PROPERTIES LABELS "unit;chrono-free")
+    if(Python3_FOUND)
+        add_test(NAME test_excitation_phase_check
+            COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/python/test_excitation_phase_check.py"
+                $<TARGET_FILE:test_excitation_phase_convention>)
+        # Exit code 77 = no h5py.
+        set_tests_properties(test_excitation_phase_check PROPERTIES
+            LABELS "unit;chrono-free" COST 2 SKIP_RETURN_CODE 77)
+        seastack_python_interpreter_dll_path(test_excitation_phase_check)
+    else()
+        message(WARNING "Python 3 not found: test_excitation_phase_check is not registered")
+    endif()
+
     # IRF excitation frees component sets its kernel can no longer reach
     build_unit_test(test_irf_layer_release)
     target_link_libraries(test_irf_layer_release PRIVATE SEAStack::HydroIO)

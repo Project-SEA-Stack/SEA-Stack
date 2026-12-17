@@ -415,6 +415,66 @@ int main() {
         TEST_NEAR(fk.GetLastWettedArea(3), 0.0, 0.0, "diagnostics for an unknown body are zero");
     }
 
+    // Horizontal drift: the BEM excitation and the subtracted linear FK stay
+    // phased at the BEM position, so a mean offset along the wave is flagged
+    // once it passes 1% of the dominant wavelength. Wave-frequency surge about
+    // the BEM position is not drift, and neither is an offset along the crest.
+    {
+        const double omega = 1.0;
+        const double k = omega * omega / kG;             // deep water
+        const double wavelength = 2.0 * kPi / k;         // 61.6 m
+        const double period = 2.0 * kPi / omega;
+        const double limit = NonlinearFroudeKrylovComponent::kDriftWavelengthFraction * wavelength;
+        const Eigen::Vector3d cg = Eigen::Vector3d::Zero();
+        const auto mesh = MakeBox(1.0, 1.0, 1.0);
+        const auto wave_x = [&] { return DeepWave({DeepComponent(0.1, omega, 0.0, 0.0)}); };
+        const double dt = 0.05;
+        const int steps = static_cast<int>(40.0 * period / dt);
+
+        // (a) Surge at the wave frequency with an amplitude five times the limit: no drift.
+        auto oscillating = MakeComponent(mesh, cg, Model::kAiryWheeler, wave_x());
+        for (int i = 0; i <= steps; ++i) {
+            const double t = i * dt;
+            (void)Evaluate(oscillating, State(Eigen::Vector3d(5.0 * limit * std::sin(omega * t), 0.0, 0.0)), t);
+        }
+        TEST_ASSERT(!oscillating.HasDriftedFromBemPosition(0), "drift: wave-frequency surge is not drift");
+        TEST_ASSERT(oscillating.GetMeanHorizontalOffset(0).norm() < limit, "drift: mean of an oscillation stays small");
+
+        // (b) Slow drift down-wave at 2 x limit per 20 periods: flagged, and only after the limit.
+        auto drifting = MakeComponent(mesh, cg, Model::kAiryWheeler, wave_x());
+        double first_flag_offset = -1.0;
+        for (int i = 0; i <= steps; ++i) {
+            const double t = i * dt;
+            const double x = -2.0 * limit * t / (20.0 * period);
+            (void)Evaluate(drifting, State(Eigen::Vector3d(x, 0.0, 0.0)), t);
+            (void)Evaluate(drifting, State(Eigen::Vector3d(x, 0.0, 0.0)), t);  // solver re-evaluation of the step
+            if (first_flag_offset < 0.0 && drifting.HasDriftedFromBemPosition(0)) first_flag_offset = -x;
+        }
+        TEST_ASSERT(drifting.HasDriftedFromBemPosition(0), "drift: slow drift along the wave is flagged");
+        TEST_ASSERT(first_flag_offset > limit && first_flag_offset < 1.5 * limit,
+                    "drift: flagged shortly after the mean offset passes 1% of the wavelength");
+        TEST_NEAR(drifting.GetMeanHorizontalOffset(0).x(), -4.0 * limit, 0.5 * limit,
+                  "drift: running mean follows the drift");
+
+        // (c) The same drift along the crest (y) leaves the phase unchanged: not flagged.
+        auto sideways = MakeComponent(mesh, cg, Model::kAiryWheeler, wave_x());
+        for (int i = 0; i <= steps; ++i) {
+            const double t = i * dt;
+            (void)Evaluate(sideways, State(Eigen::Vector3d(0.0, 2.0 * limit * t / (20.0 * period), 0.0)), t);
+        }
+        TEST_ASSERT(!sideways.HasDriftedFromBemPosition(0), "drift: offset along the crest is not flagged");
+
+        // (d) A body that starts off its BEM position is reported at start-up.
+        auto offset_start = MakeComponent(mesh, cg, Model::kAiryWheeler, wave_x());
+        (void)Evaluate(offset_start, State(Eigen::Vector3d(3.0 * limit, 0.0, 0.0)), 0.0);
+        TEST_ASSERT(offset_start.HasDriftedFromBemPosition(0), "drift: start-up offset is reported");
+
+        // (e) Still water: nothing to be out of phase with.
+        auto still = MakeComponent(mesh, cg, Model::kAiryWheeler, nullptr);
+        for (int i = 0; i <= 200; ++i) (void)Evaluate(still, State(Eigen::Vector3d(-50.0, 0.0, 0.0)), i * dt);
+        TEST_ASSERT(!still.HasDriftedFromBemPosition(0), "drift: not flagged in still water");
+    }
+
     // Input validation.
     {
         bool threw = false;

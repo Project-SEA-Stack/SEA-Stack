@@ -223,6 +223,7 @@ seastack::hydro::HydroData H5FileInfo::ReadH5Data() {
         data_to_init.resize(num_bodies_);
 
     // simparams first
+    data_to_init.sim_data_.h5_file_name = h5_file_name_;
     InitScalar(userH5File, "simulation_parameters/rho", data_to_init.sim_data_.rho);
     InitScalar(userH5File, "simulation_parameters/g", data_to_init.sim_data_.g);
     InitScalar(userH5File, "simulation_parameters/water_depth", data_to_init.sim_data_.water_depth);

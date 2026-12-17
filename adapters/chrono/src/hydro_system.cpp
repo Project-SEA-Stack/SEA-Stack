@@ -257,6 +257,7 @@ void HydroSystem::EnsureHydroForcesAndCoupler() {
            .EnableExcitation()
            .WithExcitationMethod(config_.excitation_method)
            .WithExcitationInterpolation(config_.excitation_interpolation)
+           .WithExcitationPhaseCheck(config_.excitation_phase_check)
            .WithRadiationMethod(config_.radiation_method)
            .WithRadiationOptions(config_.kernel_processing)
            .WithStateSpaceOptions(config_.state_space_opts)

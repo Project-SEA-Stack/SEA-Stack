@@ -147,6 +147,12 @@ class HydroSystem {
         ThrowIfModelConstructed("SetExcitationInterpolation");
         config_.excitation_interpolation = interp;
     }
+    /// What to do when the BEM excitation phases look conjugated (exp(-i*omega*t),
+    /// e.g. unconverted Capytaine output). Default: stop with the reason.
+    void SetExcitationPhaseCheck(seastack::hydro::ExcitationPhaseCheck check) {
+        ThrowIfModelConstructed("SetExcitationPhaseCheck");
+        config_.excitation_phase_check = check;
+    }
     /// Ramp shape for excitation and nonlinear Froude-Krylov. Without a call,
     /// frequency-domain excitation ramps with a cosine and IRF excitation linearly.
     void SetExcitationRampShape(seastack::hydro::RampShape shape) {

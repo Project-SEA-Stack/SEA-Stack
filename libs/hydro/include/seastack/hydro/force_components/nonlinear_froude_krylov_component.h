@@ -90,6 +90,21 @@ class NonlinearFroudeKrylovComponent : public IHydroForceComponent {
     Eigen::Matrix<double, 6, 1> GetLastPressureForce(int body_index) const;
     /// Subtracted mesh linear Froude-Krylov force (6-vector).
     Eigen::Matrix<double, 6, 1> GetLastLinearFroudeKrylovForce(int body_index) const;
+    /// Mean horizontal offset of the body from its BEM position [m]: a running
+    /// mean over about kDriftAveragingPeriods dominant wave periods, so wave-
+    /// frequency motion is filtered out. Zero for an unknown body or still water.
+    Eigen::Vector2d GetMeanHorizontalOffset(int body_index) const;
+    /// True once the body's mean offset along the dominant wave direction has
+    /// exceeded kDriftWavelengthFraction of the dominant wavelength (a warning
+    /// is logged at that moment), or it started further than that from its
+    /// BEM position.
+    bool HasDriftedFromBemPosition(int body_index) const;
+
+    /// Running-mean length for the drift check, in dominant wave periods.
+    static constexpr double kDriftAveragingPeriods = 3.0;
+    /// Mean offset along the wave, as a fraction of the dominant wavelength,
+    /// above which the drift warning is logged (the same 1% as the start-up check).
+    static constexpr double kDriftWavelengthFraction = 0.01;
 
   private:
     struct BodyData {
@@ -101,6 +116,9 @@ class NonlinearFroudeKrylovComponent : public IHydroForceComponent {
         Eigen::MatrixXd linear_fk_sin;  ///< 6 x n_components: B_i (per unit amplitude)
         bool warned_emerged = false;
         bool checked_position = false;
+        Eigen::Vector2d mean_offset = Eigen::Vector2d::Zero();  ///< Running mean of (position - bem_cg) [m]
+        double mean_offset_time = 0.0;                          ///< Time of the last update [s]
+        bool drifted = false;                                   ///< Start-up or drift warning logged
     };
 
     /// Linear FK coefficients of components [first, n) (columns appended).
@@ -108,7 +126,10 @@ class NonlinearFroudeKrylovComponent : public IHydroForceComponent {
     /// Copy and integrate components the wave gained in a live period or
     /// direction change (WaveBase::GetWaveLayers).
     void AddNewWaveComponents();
-    void CheckInitialPosition(BodyData& body, const Eigen::Vector3d& position);
+    void CheckInitialPosition(BodyData& body, const Eigen::Vector3d& position, double time);
+    /// Update the running mean offset and warn once when the body has drifted
+    /// too far along the dominant wave direction.
+    void TrackHorizontalDrift(BodyData& body, const Eigen::Vector3d& position, double time);
 
     std::vector<BodyData> bodies_;
     std::shared_ptr<WaveBase> wave_;  ///< nullptr in still water
@@ -120,6 +141,9 @@ class NonlinearFroudeKrylovComponent : public IHydroForceComponent {
     Eigen::VectorXd amplitudes_, omegas_, phases_, kx_, ky_;
     Eigen::VectorXd weights_;  ///< Layer weight of each component [-] (work buffer)
     double shortest_wavelength_ = 0.0; ///< [m]; 0 in still water
+    // Largest-amplitude component of the current sea state (zero in still water).
+    double dominant_kx_ = 0.0, dominant_ky_ = 0.0;  ///< [rad/m]
+    double dominant_period_ = 0.0;                  ///< [s]
 
     // Per-vertex work buffers (reused between calls).
     Eigen::Matrix3Xd vertex_buffer_;  ///< World-frame vertices [m]

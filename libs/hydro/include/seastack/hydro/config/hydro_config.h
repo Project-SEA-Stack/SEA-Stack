@@ -185,6 +185,11 @@ struct YAMLHydroData {
     // ─────────────────────────────────────────────────────────────────────────
     std::string excitation_method = "";
 
+    /// excitation.phase_convention_check: "error" (default when empty), "warn" or
+    /// "off". What to do when the BEM excitation phases look conjugated
+    /// (exp(-i*omega*t), e.g. unconverted Capytaine output).
+    std::string excitation_phase_check = "";
+
     // ─────────────────────────────────────────────────────────────────────────
     // Convolution truncation (system-wide, wave-type-independent)
     // ─────────────────────────────────────────────────────────────────────────

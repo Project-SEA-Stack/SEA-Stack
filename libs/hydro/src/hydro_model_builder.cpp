@@ -15,6 +15,7 @@
 #include <seastack/hydro/hydro_model_builder.h>
 #include <seastack/hydro/hydro_setup_helpers.h>
 #include <seastack/hydro/excitation_transfer.h>
+#include <seastack/hydro/excitation_phase_convention.h>
 #include <seastack/hydro/waves/component_sampler.h>
 #include <seastack/hydro/waves/linear_directional_wave_field.h>
 #include <seastack/hydro/force_components/hydrostatics_component.h>
@@ -196,6 +197,11 @@ HydroModelBuilder& HydroModelBuilder::WithStateSpaceOptions(
 HydroModelBuilder& HydroModelBuilder::WithConstantCoefficientOptions(
     const ConstantCoefficientOptions& opts) {
     constant_coefficient_opts_ = opts;
+    return *this;
+}
+
+HydroModelBuilder& HydroModelBuilder::WithExcitationPhaseCheck(ExcitationPhaseCheck check) {
+    excitation_phase_check_ = check;
     return *this;
 }
 
@@ -394,6 +400,31 @@ HydroModel HydroModelBuilder::Build() {
         any_nonlinear_fk = any_nonlinear_fk || hs.froude_krylov == FroudeKrylovModel::kNonlinear;
     }
     const bool still_water = !wave || wave->GetWaveMode() == WaveMode::kNoWave;
+
+    // ── 3b. Excitation phase convention of the BEM data ─────────────
+    // A conjugated file (exp(-i*omega*t)) has the right magnitudes and wrong
+    // phase signs, so nothing downstream fails: the run is simply wrong.
+    if (enable_excitation_ && !still_water && excitation_phase_check_ != ExcitationPhaseCheck::kOff) {
+        const auto assessments = AssessExcitationPhaseConvention(*data_);
+        if (ExcitationPhasesLookConjugated(assessments)) {
+            const std::string& file = data_->GetSimulationInfo().h5_file_name;
+            std::ostringstream oss;
+            oss << "the excitation phases in " << (file.empty() ? std::string("the BEM data") : "'" + file + "'")
+                << " look conjugated: they fit the exp(-i*omega*t) time convention (Capytaine's), "
+                   "not the exp(+i*omega*t) convention that SEA-Stack and BEMIO use. With conjugated "
+                   "phases the bodies are forced as if the waves travelled the opposite way, so wave "
+                   "runs are wrong in every mode, linear included."
+                << DescribeExcitationPhaseAssessment(*data_, assessments)
+                << "\nConvert the file once with scripts/fix_capytaine_excitation_phase.py and conjugate "
+                   "the excitation in the script that wrote it (F_exc = conj(F_FK + F_diffraction)). "
+                   "If the file is known to be right, set excitation.phase_convention_check to warn "
+                   "or off in the hydro YAML (HydroModelBuilder::WithExcitationPhaseCheck).";
+            if (excitation_phase_check_ == ExcitationPhaseCheck::kError) {
+                throw std::runtime_error("HydroModelBuilder::Build(): " + oss.str());
+            }
+            LOG_WARNING("WARNING: " << oss.str());
+        }
+    }
     if (any_nonlinear_fk && !still_water) {
         if (!wave->GetWaveComponents()) {
             throw std::runtime_error(

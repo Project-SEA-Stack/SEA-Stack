@@ -33,6 +33,7 @@ add_library(seastack_hydro STATIC
     src/force_components/excitation_irf_component.cpp
     src/force_components/damping_component.cpp
     src/excitation_transfer.cpp
+    src/excitation_phase_convention.cpp
     src/wave_factory.cpp
     src/hydro_model_builder.cpp
     src/config/yaml_parser.cpp

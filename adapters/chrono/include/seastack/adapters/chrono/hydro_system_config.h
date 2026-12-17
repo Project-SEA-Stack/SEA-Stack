@@ -74,6 +74,11 @@ struct HydroSystemConfig {
     // initialisers of the members above still compile with the same meaning.
     /// Excitation ramp shape; unset keeps the excitation method's default.
     std::optional<seastack::hydro::RampShape> excitation_ramp_shape;
+
+    // Added after v1.3.0.
+    /// What to do when the BEM excitation phases look conjugated (exp(-i*omega*t)).
+    seastack::hydro::ExcitationPhaseCheck excitation_phase_check =
+        seastack::hydro::ExcitationPhaseCheck::kError;
 };
 
 }  // namespace seastack::chrono

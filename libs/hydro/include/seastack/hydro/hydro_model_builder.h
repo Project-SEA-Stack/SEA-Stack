@@ -187,6 +187,11 @@ class HydroModelBuilder {
     /// Default is kCartesian. Use kPolar for HydroChrono-compatible regression.
     HydroModelBuilder& WithExcitationInterpolation(ExcitationInterpolation interp);
 
+    /// What Build() does when the excitation phases in the BEM data look
+    /// conjugated (exp(-i*omega*t), e.g. unconverted Capytaine output). The
+    /// test runs only when the model has excitation in waves. Default: kError.
+    HydroModelBuilder& WithExcitationPhaseCheck(ExcitationPhaseCheck check);
+
     /// Select the radiation damping method (default: RIRF convolution).
     HydroModelBuilder& WithRadiationMethod(RadiationMethod method);
 
@@ -300,6 +305,7 @@ class HydroModelBuilder {
     ConstantCoefficientOptions constant_coefficient_opts_;
     double radiation_truncation_time_  = 0.0;
     double excitation_truncation_time_ = 0.0;
+    ExcitationPhaseCheck excitation_phase_check_ = ExcitationPhaseCheck::kError;
     double ramp_duration_              = 0.0;
     std::optional<RampShape> ramp_shape_;  ///< Unset: per-method default
 
