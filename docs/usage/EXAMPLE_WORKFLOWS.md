@@ -58,6 +58,42 @@ A missing, duplicate or out-of-range body, a missing model body, a second BEM
 file or an incomplete body set stops the run before the first time step,
 naming the bodies and the BEM file.
 
+### BEM files from Capytaine: excitation phase convention
+
+SEA-Stack reads excitation coefficients in the BEMIO / WAMIT convention,
+exp(+iωt). Capytaine uses exp(−iωt), so a script that writes a BEMIO H5 file
+from Capytaine output must store the complex conjugate of the excitation
+force:
+
+```python
+F_exc = np.conj(F_froude_krylov + F_diffraction)
+```
+
+A file written without the conjugate has the right magnitudes and every
+phase reversed. The bodies are then forced as if the waves travelled the
+other way: results for a single body at the origin can look plausible, and a
+multi-body or off-origin device responds wrongly.
+
+When a model has excitation in waves, SEA-Stack tests each BEM file at
+start-up. In long waves the horizontal excitation force along the wave is in
+phase with the water particle acceleration at the body, whatever the hull, so
+the sign of its phase shows the convention. If the file fits exp(−iωt) and
+not exp(+iωt), the run stops with an error that names the file. To repair the
+file, run `scripts/fix_capytaine_excitation_phase.py` on it once, and add the
+conjugate to the script that wrote it. The test gives no verdict, and the run
+continues, where the file has no long-wave frequencies or no horizontal
+force.
+
+If the test is wrong for a file, set
+
+```yaml
+hydrodynamics:
+  excitation:
+    phase_convention_check: warn   # error (default) | warn | off
+```
+
+`warn` logs the message and continues; `off` skips the test.
+
 ## Demo-driven cases
 
 Preconfigured models (RM3, 5SA, OSWEC, IEA sphere, F3OF, and others) with
@@ -186,18 +222,22 @@ omitted). A warning is logged if a body starts away from its BEM position
 (the subtracted linear force is phased for that position) or if it leaves
 the water completely.
 
-> **Warning: horizontal drift.** The start-up check covers the initial
-> position only. During the run, the BEM excitation (Froude-Krylov plus
-> diffraction) and the subtracted linear Froude-Krylov force stay phased at the
-> BEM position. The nonlinear Froude-Krylov pressure, however, is integrated
-> over the hull where it is now. If a body drifts horizontally by more than a
-> small fraction of the shortest wavelength (lightly moored or free-floating
-> bodies, or slow drift), the two parts fall out of phase and the total wave
-> force contains a spurious component. No warning is logged when this happens.
-> As a guide, keep the drift under 1% of the shortest wavelength, restrain
-> the body, or use `wetted_surface: calm_water` or `mean` for such bodies. A
-> nonlinear campaign on a lightly moored body that drifts should be checked
-> against a linear run before its results are used.
+> **Warning: horizontal drift.** During the run, the BEM excitation
+> (Froude-Krylov plus diffraction) and the subtracted linear Froude-Krylov
+> force stay phased at the BEM position. The nonlinear Froude-Krylov pressure,
+> however, is integrated over the hull where it is now. If a body drifts
+> horizontally by more than a small fraction of the wavelength (lightly moored
+> or free-floating bodies, or slow drift), the two parts fall out of phase and
+> the total wave force contains a spurious component. In a test on a hinged
+> raft the heave response changed by up to 2.5% and the absorbed power by
+> about 4% for each 1% of the wavelength of mean offset. A warning is logged
+> once per body when its mean offset along the wave passes 1% of the dominant
+> wavelength; the force is not corrected. Keep the mean drift under that
+> limit, restrain the body (for example a station-keeping spring with a
+> pretension that cancels the mean drift force), or use `wetted_surface:
+> calm_water` or `mean` for such bodies. A nonlinear campaign on a lightly
+> moored body that drifts should be checked against a linear run before its
+> results are used.
 
 Verification: unit, comparison and external tests are listed in
 [docs/theory/NONLINEAR_FROUDE_KRYLOV.md](../theory/NONLINEAR_FROUDE_KRYLOV.md),

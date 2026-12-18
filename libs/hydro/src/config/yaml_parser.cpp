@@ -101,7 +101,7 @@ std::string Location(const std::string& file, int line) {
 // below is the authority; keep these lists in step with it.
 constexpr const char* kHydroKeys =
     "bodies, waves, excitation, radiation, moordyn, divergence, radiation_method, nonlinear_hydrostatics";
-constexpr const char* kExcitationKeys = "truncation_time, method";
+constexpr const char* kExcitationKeys = "truncation_time, method, phase_convention_check";
 constexpr const char* kRadiationKeys =
     "method, truncation_time, frequency_tolerance, smoothing, taper, diagnostics, state_space";
 constexpr const char* kSmoothingKeys = "type, window_length";
@@ -850,6 +850,8 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
                         data.excitation_truncation_time = ParseDouble(value, 0.0);
                     } else if (key == "method") {
                         data.excitation_method = value;
+                    } else if (key == "phase_convention_check") {
+                        data.excitation_phase_check = value;
                     } else {
                         ThrowUnknownKey(hydro_file_path, line_number, "'hydrodynamics.excitation." + key + "'",
                                         kExcitationKeys);
@@ -1750,6 +1752,11 @@ void ValidateHydroConfig(const YAMLHydroData& data) {
     require_one_of("excitation.method", data.excitation_method, excitation,
                    {"", "auto", "irf_convolution", "irf", "frequency_domain", "fd"},
                    "auto, irf_convolution (irf), frequency_domain (fd)");
+    std::string phase_check = data.excitation_phase_check;
+    std::transform(phase_check.begin(), phase_check.end(), phase_check.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    require_one_of("excitation.phase_convention_check", data.excitation_phase_check, phase_check,
+                   {"", "error", "warn", "off"}, "error, warn, off");
     std::string radiation = data.radiation_method;
     std::transform(radiation.begin(), radiation.end(), radiation.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });

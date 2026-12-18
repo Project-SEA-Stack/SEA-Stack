@@ -569,6 +569,19 @@ std::unique_ptr<HydroSystem> SetupHydroFromYAML(
         }
     }
 
+    // excitation.phase_convention_check: error (default) | warn | off. The parser
+    // has already rejected any other value.
+    {
+        std::string check = hydro_data.excitation_phase_check;
+        std::transform(check.begin(), check.end(), check.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (check == "warn") {
+            hydro_system->SetExcitationPhaseCheck(seastack::hydro::ExcitationPhaseCheck::kWarn);
+        } else if (check == "off") {
+            hydro_system->SetExcitationPhaseCheck(seastack::hydro::ExcitationPhaseCheck::kOff);
+        }
+    }
+
     // Ramp shape: an explicit waves.ramp_type applies to excitation and
     // nonlinear Froude-Krylov alike; otherwise each method keeps its default.
     if (!hydro_data.waves.ramp_type.empty()) {

@@ -77,6 +77,7 @@ NonlinearFroudeKrylovComponent::NonlinearFroudeKrylovComponent(std::vector<BodyS
         kx_.resize(n);
         ky_.resize(n);
         double k_max = 0.0;
+        double a_max = 0.0;
         for (Eigen::Index i = 0; i < n; ++i) {
             const auto& c = (*comps)[static_cast<std::size_t>(i)];
             amplitudes_[i] = c.amplitude;
@@ -85,6 +86,12 @@ NonlinearFroudeKrylovComponent::NonlinearFroudeKrylovComponent(std::vector<BodyS
             kx_[i]         = c.k * std::cos(c.direction);
             ky_[i]         = c.k * std::sin(c.direction);
             if (c.amplitude != 0.0) k_max = std::max(k_max, std::abs(c.k));
+            if (std::abs(c.amplitude) > a_max && c.omega > 0.0) {
+                a_max = std::abs(c.amplitude);
+                dominant_kx_ = kx_[i];
+                dominant_ky_ = ky_[i];
+                dominant_period_ = 2.0 * kPi / c.omega;
+            }
         }
         shortest_wavelength_ = (k_max > 0.0) ? 2.0 * kPi / k_max : 0.0;
     }
@@ -120,6 +127,16 @@ void NonlinearFroudeKrylovComponent::AddNewWaveComponents() {
         phases_[i]     = c.phase;
         kx_[i]         = c.k * std::cos(c.direction);
         ky_[i]         = c.k * std::sin(c.direction);
+    }
+    // The drift check follows the sea state the wave is changing to.
+    double a_max = 0.0;
+    for (Eigen::Index i = n_old; i < n_new; ++i) {
+        if (std::abs(amplitudes_[i]) > a_max && omegas_[i] > 0.0) {
+            a_max = std::abs(amplitudes_[i]);
+            dominant_kx_ = kx_[i];
+            dominant_ky_ = ky_[i];
+            dominant_period_ = 2.0 * kPi / omegas_[i];
+        }
     }
     for (auto& body : bodies_) {
         ComputeLinearFroudeKrylovCoefficients(body, n_old);
@@ -172,17 +189,50 @@ void NonlinearFroudeKrylovComponent::ComputeLinearFroudeKrylovCoefficients(BodyD
     }
 }
 
-void NonlinearFroudeKrylovComponent::CheckInitialPosition(BodyData& body, const Eigen::Vector3d& position) {
+void NonlinearFroudeKrylovComponent::CheckInitialPosition(BodyData& body, const Eigen::Vector3d& position,
+                                                          double time) {
     body.checked_position = true;
+    body.mean_offset = position.head<2>() - body.bem_cg.head<2>();
+    body.mean_offset_time = time;
     if (shortest_wavelength_ <= 0.0) return;
     const double offset = (position.head<2>() - body.bem_cg.head<2>()).norm();
     if (offset > 0.01 * shortest_wavelength_) {
+        body.drifted = true;  // already reported here; no second warning for drift
         LOG_WARNING("WARNING: body index " << body.body_index << " starts " << offset
                     << " m (horizontally) from its BEM CG position. Nonlinear Froude-Krylov, "
                     "like the BEM excitation, assumes the BEM frame is the world frame, so the "
                     "subtracted linear Froude-Krylov force is phased for the BEM position. "
                     "Place the body at its BEM position or regenerate the BEM data there.");
     }
+}
+
+void NonlinearFroudeKrylovComponent::TrackHorizontalDrift(BodyData& body, const Eigen::Vector3d& position,
+                                                          double time) {
+    const double dt = time - body.mean_offset_time;
+    if (dt <= 0.0 || dominant_period_ <= 0.0) return;  // repeated evaluation of a step, or no waves
+    body.mean_offset_time = time;
+    const Eigen::Vector2d offset = position.head<2>() - body.bem_cg.head<2>();
+    const double tau = kDriftAveragingPeriods * dominant_period_;
+    body.mean_offset += (1.0 - std::exp(-dt / tau)) * (offset - body.mean_offset);
+    if (body.drifted) return;
+
+    // Phase error of the dominant component between the hull (where the nonlinear
+    // pressure is integrated) and the BEM position (where the BEM excitation and
+    // the subtracted linear FK are phased): k . mean_offset.
+    const double phase = std::abs(dominant_kx_ * body.mean_offset.x() + dominant_ky_ * body.mean_offset.y());
+    if (phase <= 2.0 * kPi * kDriftWavelengthFraction) return;
+    body.drifted = true;
+    const double k = std::hypot(dominant_kx_, dominant_ky_);
+    LOG_WARNING("WARNING: at t = " << time << " s body index " << body.body_index << " sits " << phase / k
+                << " m along the wave direction from its BEM position (mean over about "
+                << kDriftAveragingPeriods << " wave periods), a phase error of " << phase * 180.0 / kPi
+                << " deg for the dominant wave. Nonlinear Froude-Krylov integrates the wave pressure on the hull "
+                   "where it is, but the BEM excitation (including diffraction) and the subtracted linear "
+                   "Froude-Krylov force stay phased at the BEM position, so the wave force now has a spurious "
+                   "part that grows with the offset. If the body is drifting, hold its mean position (mooring or "
+                   "station-keeping that balances the mean drift force). A body on a hinged arm also shifts "
+                   "when the arm swings through large angles, and that cannot be held. Otherwise use "
+                   "wetted_surface: mean or calm_water for this body.");
 }
 
 void NonlinearFroudeKrylovComponent::Compute(const SystemState& state, double time, BodyForces& inout_forces) {
@@ -213,7 +263,11 @@ void NonlinearFroudeKrylovComponent::Compute(const SystemState& state, double ti
                                         std::to_string(b) + " is out of range");
         }
         const auto& state_body = state.bodies[b];
-        if (!body.checked_position) CheckInitialPosition(body, state_body.position);
+        if (!body.checked_position) {
+            CheckInitialPosition(body, state_body.position, time);
+        } else if (wavy) {
+            TrackHorizontalDrift(body, state_body.position, time);
+        }
 
         body.integrator.TransformVertices(PoseFromState(state_body), vertex_buffer_);
         const Eigen::Matrix3Xd& v = vertex_buffer_;
@@ -276,6 +330,20 @@ void NonlinearFroudeKrylovComponent::Compute(const SystemState& state, double ti
                         "slamming and water re-entry are not modelled.");
         }
     }
+}
+
+Eigen::Vector2d NonlinearFroudeKrylovComponent::GetMeanHorizontalOffset(int body_index) const {
+    for (const auto& body : bodies_) {
+        if (body.body_index == body_index) return body.mean_offset;
+    }
+    return Eigen::Vector2d::Zero();
+}
+
+bool NonlinearFroudeKrylovComponent::HasDriftedFromBemPosition(int body_index) const {
+    for (const auto& body : bodies_) {
+        if (body.body_index == body_index) return body.drifted;
+    }
+    return false;
 }
 
 double NonlinearFroudeKrylovComponent::GetLastWettedArea(int body_index) const {

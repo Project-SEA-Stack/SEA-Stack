@@ -51,6 +51,20 @@ enum class ExcitationInterpolation {
     kPolar       ///< Mag/phase interpolation (HydroChrono-compatible)
 };
 
+/**
+ * @brief What to do when the BEM excitation phases look conjugated.
+ *
+ * SEA-Stack and BEMIO use the exp(+i*omega*t) time convention. A file that
+ * stores exp(-i*omega*t) phases (Capytaine output written without the complex
+ * conjugate) forces the bodies as if the waves travelled the opposite way.
+ * See excitation_phase_convention.h for the test.
+ */
+enum class ExcitationPhaseCheck {
+    kError,  ///< Stop the run with the reason and the fix (default)
+    kWarn,   ///< Log a warning and continue
+    kOff     ///< Do not test the file
+};
+
 }  // namespace seastack::hydro
 
 #endif  // SEASTACK_HYDRO_EXCITATION_TYPES_H

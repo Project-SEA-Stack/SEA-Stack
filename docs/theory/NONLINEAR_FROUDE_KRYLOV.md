@@ -86,10 +86,11 @@ vertices dominates.
   ignore the body's horizontal position. The mesh linear FK in section 6 uses
   the same assumption, so the subtraction is consistent with the BEM data.
   Bodies placed away from their BEM position get a startup warning (section 7).
-  The check runs once at the start of the run. If the body later drifts
-  horizontally, the BEM excitation and the subtracted mesh linear FK stay
-  phased at the BEM position, while the nonlinear pressure follows the hull.
-  See the drift limitation in section 11.
+  If the body later drifts horizontally, the BEM excitation and the subtracted
+  mesh linear FK stay phased at the BEM position, while the nonlinear pressure
+  follows the hull. The component tracks the mean horizontal offset during the
+  run and warns once per body when it passes 1% of the dominant wavelength
+  (section 7). See the drift limitation in section 11.
   The linear BEM forces are evaluated in the body's heading frame (world axes
   rotated by yaw; `heading_frame.h`), but the mesh linear FK stays at the BEM
   pose, so the subtraction is exact only at zero yaw.
@@ -233,6 +234,24 @@ diffraction is still phased at the BEM position. This is a known limitation;
 a design change would be needed to remove it (for example, phasing the
 excitation and the subtraction at a slowly varying mean horizontal position).
 
+The size of the error was measured on a hinged raft of four floats (regular
+waves, wavelength 24.9 m, height 0.2 m, so that the nonlinear and linear
+models agree at the BEM position). The device was held at a fixed mean offset
+along the wave and compared with the run at the BEM position:
+
+| Mean offset | $k\,\Delta x$ | Float heave | Hinge angle | Absorbed power |
+|---|---|---|---|---|
+| 0.5 m (2% of the wavelength) | 0.13 | 3.5% to 5% | 4% | 8% |
+| 1 m (4%) | 0.25 | 7% to 11% | 8% to 9% | 16% to 19% |
+| 2 m (8%) | 0.51 | 12% to 18% | 14% | 27% |
+| 4 m (16%) | 1.01 | 13% to 44% | 18% to 36% | 33% to 84% |
+
+The response falls for an offset down-wave and rises for an offset up-wave.
+The error is close to proportional to the offset up to about 1 m. At 1% of
+the wavelength it is up to 2.5% in heave and about 4% in power, which is the basis
+of the warning threshold in section 7. The linear run does not change with
+the offset.
+
 ## 7. Wiring per body
 
 | `hydrostatics` | `froude_krylov` | Components for this body |
@@ -285,6 +304,25 @@ each nonlinear body.
 - **Position check:** warn if a body's initial horizontal position differs from
   its BEM CG by more than 1% of the shortest wavelength (BEM frame = world
   frame assumption).
+
+**Run-time check:**
+
+- **Drift check:** each body's horizontal offset from its BEM position is
+  averaged with a time constant of three periods of the dominant wave
+  component (the one with the largest amplitude), which removes the
+  wave-frequency motion. A warning is logged once per body when the mean
+  offset, projected on the direction of that component, passes 1% of its
+  wavelength ($|\mathbf{k}\cdot\Delta\mathbf{x}| > 0.02\pi$). An offset along
+  the crest does not change the phase and is not reported. The warning gives
+  the time, the offset and the wavelength. The force is not changed.
+  `GetMeanHorizontalOffset()` and `HasDriftedFromBemPosition()` expose the
+  state. The dominant wavelength is used, not the shortest, because the
+  shortest component of a spectrum carries little force and would flag almost
+  every moored body.
+  The check is per body, so it also reports a mean shift that is not drift:
+  a float on a hinged arm moves towards the hinge, on average, when the arm
+  swings through large angles (0.24 m for a float 12 m from a hinge that
+  swings 30 degrees each way). Station-keeping cannot remove that shift.
 
 **YAML** (body level):
 
@@ -505,13 +543,19 @@ Any change goes through review and is recorded here.
   during the run. The BEM excitation (including diffraction) and the subtracted
   linear FK are phased at the BEM position for the whole run, but the nonlinear
   FK pressure is integrated at the body's current position. If a body drifts
-  horizontally by more than a small fraction of the shortest wavelength
-  (lightly moored or free-floating bodies, or slow drift), the parts fall out of
-  phase and the total wave force contains a spurious component. No warning is
-  logged for this. As a guide, keep drift under 1% of the shortest wavelength,
-  restrain the body, or use `wetted_surface: calm_water` or `mean` for such
-  bodies. A nonlinear campaign on a drifting body should be checked against a
-  linear run before its results are relied on.
+  horizontally by more than a small fraction of the wavelength (lightly moored
+  or free-floating bodies, or slow drift), the parts fall out of phase and the
+  total wave force contains a spurious component: up to 2.5% of the heave
+  response and about 4% of the absorbed power per 1% of the wavelength in the test
+  of section 6. A warning is logged once per body when the mean offset passes
+  1% of the dominant wavelength (section 7), but the force is not corrected.
+  Keep the mean drift under that limit, restrain the body (a station-keeping
+  spring with a pretension that cancels the mean drift force is enough), or
+  use `wetted_surface: calm_water` or `mean` for such bodies. Bodies of a
+  linked device that rotate through large angles shift on average even when
+  the device holds station, and the same error applies to them. A nonlinear
+  campaign on a drifting body should be checked against a linear run before
+  its results are relied on.
 
 ## 12. References
 

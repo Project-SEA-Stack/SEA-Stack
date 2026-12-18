@@ -1526,6 +1526,21 @@ static bool test_contract_semantics() {
         ReadHydroYAML(path);
         CleanupFile(path);
     }
+    // excitation.phase_convention_check: error (default), warn or off.
+    for (const std::string m : {"error", "warn", "off", "Warn"}) {
+        auto path = WriteTempYaml(StrictYaml("", "  excitation:\n    phase_convention_check: " + m + "\n"),
+                                  "contract_semantics_phase");
+        Check(ReadHydroYAML(path).excitation_phase_check == m, "phase_convention_check " + m + " is kept as written");
+        CleanupFile(path);
+    }
+    {
+        auto path = WriteTempYaml(StrictYaml("", ""), "contract_semantics_phase_default");
+        Check(ReadHydroYAML(path).excitation_phase_check.empty(), "phase_convention_check omitted -> empty");
+        CleanupFile(path);
+    }
+    ExpectParseError(StrictYaml("", "  excitation:\n    phase_convention_check: ignore\n"),
+                     "contract_semantics_phase_bad",
+                     {"excitation.phase_convention_check", "ignore", "error, warn, off"});
     // Settings changed after parsing (a campaign cell) are checked again.
     YAMLHydroData data;
     data.waves.height = std::nan("");
