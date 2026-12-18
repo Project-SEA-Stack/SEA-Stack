@@ -155,14 +155,22 @@ class SeastackCloseHandler : public vsg::Inherit<vsg::CloseHandler, SeastackClos
 /// may be open or wound inwards), optional alpha blending.
 struct SetPipelineStates : public vsg::Visitor {
     bool blend = false;
-    bool depth_test = true;  ///< false: draw over everything drawn before
+    bool depth_test = true;   ///< false: draw over everything drawn before
+    bool depth_write = true;  ///< false: test against the depth buffer, do not change it
+    bool color_write = true;  ///< false: depth only
     void apply(vsg::Object& object) override { object.traverse(*this); }
     void apply(vsg::RasterizationState& state) override { state.cullMode = VK_CULL_MODE_NONE; }
     void apply(vsg::DepthStencilState& state) override {
         state.depthTestEnable = depth_test ? VK_TRUE : VK_FALSE;
-        state.depthWriteEnable = depth_test ? VK_TRUE : VK_FALSE;
+        state.depthWriteEnable = (depth_test && depth_write) ? VK_TRUE : VK_FALSE;
     }
     void apply(vsg::ColorBlendState& state) override {
+        if (!color_write) {
+            for (auto& att : state.attachments) {
+                att.colorWriteMask = 0;
+            }
+            return;
+        }
         if (!blend) {
             return;
         }
@@ -348,29 +356,59 @@ bool SeastackViewer::Initialize(const SceneDescription& scene, const Options& op
     shared_objects_ = vsg::SharedObjects::create();
     num_bodies_ = scene.bodies.size();
     body_transforms_.clear();
+    translucent_transforms_.clear();
     body_switch_ = vsg::Switch::create();
+    // Shapes with opacity < 1 are drawn after every opaque body, in two passes.
+    // First the colour of all of them, blended and without depth writes, so
+    // that whatever is inside a see-through hull shows through it. Then their
+    // depth, so that the water and the overlays, drawn later, are hidden by
+    // them as by an opaque shape.
+    translucent_switch_ = vsg::Switch::create();
+    std::vector<vsg::ref_ptr<vsg::MatrixTransform>> depth_pass;
     body_visible_.assign(num_bodies_, 1);
     scene_root_->addChild(body_switch_);
     for (const BodyDescription& body : scene.bodies) {
         auto transform = vsg::MatrixTransform::create();
+        auto translucent = vsg::MatrixTransform::create();
+        auto translucent_depth = vsg::MatrixTransform::create();
         for (const VisualShape& shape : body.shapes) {
             const TriangleMesh mesh = MakeShapeMesh(shape);
+            if (mesh.faces.empty()) {
+                continue;
+            }
             OverlayMaterial material;
             material.color = shape.color;
             material.roughness = shape.roughness;
             material.metallic = shape.metallic;
-            auto node = mesh.faces.empty() ? vsg::ref_ptr<vsg::Node>()
-                                           : CreatePbrNode(UnsharedArrays(mesh), material, /*dynamic=*/false);
+            const bool see_through = shape.color[3] < 1.0f;
+            const MeshArrays arrays = UnsharedArrays(mesh);
+            auto node = CreatePbrNode(arrays, material, /*dynamic=*/false, /*on_top=*/false,
+                                      see_through ? PbrPass::kColorOnly : PbrPass::kSingle);
             if (!node) {
                 continue;
             }
             auto local = vsg::MatrixTransform::create(ToMatrix(shape.local));
             local->addChild(node);
-            transform->addChild(local);
+            (see_through ? translucent : transform)->addChild(local);
+            if (see_through) {
+                auto depth_local = vsg::MatrixTransform::create(ToMatrix(shape.local));
+                depth_local->addChild(
+                    CreatePbrNode(arrays, material, /*dynamic=*/false, /*on_top=*/false, PbrPass::kDepthOnly));
+                translucent_depth->addChild(depth_local);
+            }
         }
         body_switch_->addChild(true, transform);
         body_transforms_.push_back(transform);
+        translucent_switch_->addChild(true, translucent);
+        translucent_transforms_.push_back(translucent);
+        depth_pass.push_back(translucent_depth);
     }
+    for (const auto& translucent_depth : depth_pass) {
+        translucent_switch_->addChild(true, translucent_depth);
+        translucent_transforms_.push_back(translucent_depth);
+    }
+    // A see-through shape casts no shadow, so the parts inside it stay lit.
+    scene_root_->addChild(WithoutShadow(translucent_switch_));
     overlay_root_ = vsg::Group::create();
     scene_root_->addChild(WithoutShadow(overlay_root_));
     // Frame triads last: drawn without a depth test, so they show through hulls and water.
@@ -638,7 +676,7 @@ SeastackViewer::MeshArrays SeastackViewer::SharedArrays(const TriangleMesh& mesh
 }
 
 vsg::ref_ptr<vsg::Node> SeastackViewer::CreatePbrNode(const MeshArrays& arrays, const OverlayMaterial& shape,
-                                                      bool dynamic, bool on_top) {
+                                                      bool dynamic, bool on_top, PbrPass pass) {
     if (!arrays.indices || arrays.indices->size() == 0) {
         return {};
     }
@@ -660,8 +698,10 @@ vsg::ref_ptr<vsg::Node> SeastackViewer::CreatePbrNode(const MeshArrays& arrays, 
     auto config = vsg::GraphicsPipelineConfigurator::create(pbr_shader_set_);
     config->shaderHints->defines.insert("VSG_TWO_SIDED_LIGHTING");
     config->shaderHints->defines.insert("VSG_SHADOWS_SOFT");    SetPipelineStates states;
-    states.blend = shape.color[3] < 1.0f;
+    states.blend = shape.color[3] < 1.0f && pass != PbrPass::kDepthOnly;
     states.depth_test = !on_top;
+    states.depth_write = pass != PbrPass::kColorOnly;
+    states.color_write = pass != PbrPass::kDepthOnly;
     config->accept(states);
     if (!config->assignDescriptor("material", material) && !config->assignDescriptor("PbrMaterial", material)) {
         std::cerr << "[SeastackViewer] PBR shader set has no material descriptor." << std::endl;
@@ -750,6 +790,8 @@ void SeastackViewer::SetBodyVisible(size_t i, bool visible) {
     }
     body_visible_[i] = visible ? 1 : 0;
     body_switch_->children[i].mask = vsg::boolToMask(visible);
+    translucent_switch_->children[i].mask = vsg::boolToMask(visible);
+    translucent_switch_->children[num_bodies_ + i].mask = vsg::boolToMask(visible);
     UpdateFrameMask(i);
 }
 
@@ -797,6 +839,8 @@ void SeastackViewer::SetFrame(const VizFrame& frame) {
     }
     for (size_t i = 0; i < num_bodies_; ++i) {
         body_transforms_[i]->matrix = ToMatrix(frame.bodies[i].pose);
+        translucent_transforms_[i]->matrix = body_transforms_[i]->matrix;
+        translucent_transforms_[num_bodies_ + i]->matrix = body_transforms_[i]->matrix;
         frame_transforms_[i]->matrix = body_transforms_[i]->matrix;
     }
 }
