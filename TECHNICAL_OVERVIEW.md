@@ -616,6 +616,19 @@ implementation and review—not only for hand-written development.
   thresholds, or set a threshold to `0` for unlimited. Non-finite
   (NaN/Inf) state and forces always trip, even when magnitude checks
   are disabled.
+- Hydro YAML: optional `current:` block for steady, uniform current.
+  Specify `direction` [degrees toward, counter-clockwise from +x] and
+  either a block-level `speed` [m/s] or a speed for every listed body.
+  Each `bodies` entry requires `name`, `cd`, and projected `area` [m²].
+  A body speed overrides the block speed. Optional `ramp_duration` [s]
+  applies a half-cosine ramp to current speed.
+  Each body receives the horizontal correction D(u − v) − D(−v), where
+  D(w) = ½ρCdA|w|w; it acts at the CG and is zero without current.
+  Combined behavior depends on the configured hull damping: matching
+  quadratic damping gives relative-velocity drag along a horizontal
+  body axis, but the per-axis damping is not exact for oblique motion.
+  With `output.level: detailed`, the correction is written to
+  `/results/hydro/current/<body>`.
 
 ### Test suites and package validation
 

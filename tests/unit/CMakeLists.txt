@@ -178,6 +178,11 @@ build_unit_test(test_excitation_ramp_visualization)
 target_link_libraries(test_excitation_ramp_visualization PRIVATE SEAStack::Hydro)
 set_tests_properties(test_excitation_ramp_visualization PROPERTIES LABELS "unit;chrono-free")
 
+# Steady current drag correction and hydrodynamics.current YAML (Chrono-free, HDF5-free)
+build_unit_test(test_current_component)
+target_link_libraries(test_current_component PRIVATE SEAStack::Hydro)
+set_tests_properties(test_current_component PROPERTIES LABELS "unit;chrono-free")
+
 # GUI simulation pacing and run clock (Chrono-free, VSG-free)
 build_unit_test(test_simulation_pacer)
 target_link_libraries(test_simulation_pacer PRIVATE SEAStack::VizCore)

@@ -100,7 +100,7 @@ std::string Location(const std::string& file, int line) {
 // Keys accepted at each place in a hydro file, for error messages. The parser
 // below is the authority; keep these lists in step with it.
 constexpr const char* kHydroKeys =
-    "bodies, waves, excitation, radiation, moordyn, divergence, radiation_method, nonlinear_hydrostatics";
+    "bodies, waves, excitation, radiation, moordyn, divergence, current, radiation_method, nonlinear_hydrostatics";
 constexpr const char* kExcitationKeys = "truncation_time, method";
 constexpr const char* kRadiationKeys =
     "method, truncation_time, frequency_tolerance, smoothing, taper, diagnostics, state_space";
@@ -130,6 +130,8 @@ constexpr const char* kMoorDynKeys =
     "visualization_node_marker_radius";
 constexpr const char* kDivergenceKeys =
     "enabled, max_roll_pitch, max_position, max_velocity, max_angular_velocity, max_force";
+constexpr const char* kCurrentKeys = "speed, direction, ramp_duration, bodies";
+constexpr const char* kCurrentBodyKeys = "name, cd, area, speed";
 
 /**
  * @brief Throw for a key that the hydro parser does not read.
@@ -242,6 +244,45 @@ std::array<double, 6> ParseSixVector(const std::vector<std::string>& items,
         out[i] = ParseStrictDouble(items[i], Location(file, line) + context + " entry " + std::to_string(i + 1));
     }
     return out;
+}
+
+/// Required keys and value ranges of hydrodynamics.current (numbers are
+/// checked again when the force component is built).
+void ValidateCurrentSettings(const seastack::hydro::CurrentSettings& current, const std::string& file) {
+    const std::string where = file + ": current: ";
+    const bool every_body_has_speed =
+        !current.bodies.empty() &&
+        std::all_of(current.bodies.begin(), current.bodies.end(),
+                    [](const seastack::hydro::CurrentBodySettings& b) { return b.speed >= 0.0; });
+    if (!current.has_direction || !(current.has_speed || every_body_has_speed)) {
+        throw std::runtime_error(where + "direction and a speed are required: give current.speed, or speed for "
+                                 "every body (direction is where the current flows TOWARD, counter-clockwise "
+                                 "from +x, as for waves.direction)");
+    }
+    if (current.speed < 0.0) {
+        throw std::runtime_error(where + "speed must be >= 0; reverse the flow with direction");
+    }
+    if (current.ramp_duration < 0.0) {
+        throw std::runtime_error(where + "ramp_duration must be >= 0");
+    }
+    if (current.bodies.empty()) {
+        throw std::runtime_error(where + "bodies must list at least one body ('- name: <body>' with cd and area)");
+    }
+    for (size_t i = 0; i < current.bodies.size(); ++i) {
+        const auto& body = current.bodies[i];
+        const std::string which = where + "body '" + body.name + "': ";
+        if (body.cd < 0.0) {
+            throw std::runtime_error(which + "cd is required and must be >= 0");
+        }
+        if (body.area <= 0.0) {
+            throw std::runtime_error(which + "area is required and must be > 0");
+        }
+        for (size_t j = 0; j < i; ++j) {
+            if (current.bodies[j].name == body.name) {
+                throw std::runtime_error(which + "is listed more than once");
+            }
+        }
+    }
 }
 
 /**
@@ -399,6 +440,8 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
     bool body_had_hydrostatics_block = false;
     bool in_moordyn = false;
     bool in_divergence = false;             // divergence: section
+    bool in_current = false;                // current: section
+    bool in_current_bodies = false;         // current.bodies: list
     HydroBody current_body;
     int line_number = 0;
 
@@ -521,6 +564,7 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
         in_waves_spreading = in_waves_discretization = in_waves_partitions = false;
         in_waves_partition_item = in_waves_partition_spreading = false;
         in_period_block = false;
+        in_current = in_current_bodies = false;
     };
 
     // The radiation method may be given as radiation.method or, in older files,
@@ -575,6 +619,67 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
     std::string last_key;
     bool last_key_empty = false;
 
+    // hydrodynamics.current: every line of the block is consumed here, so its
+    // keys (e.g. direction) can never be read as keys of another section.
+    auto parse_current_line = [&](int ind, const std::string& text) {
+        const std::string where = Location(hydro_file_path, line_number) + "current: ";
+        auto& cur = data.current;
+        std::string key;
+        std::string value;
+        if (ind == 4) {
+            in_current_bodies = false;
+            if (IsSequenceItem(text) || !ParseYAMLLine(text, key, value)) {
+                throw std::runtime_error(where + "expected 'key: value', got \"" + text + "\"");
+            }
+            std::transform(key.begin(), key.end(), key.begin(), ::tolower);
+            if (key == "speed") {
+                cur.speed = ParseStrictDouble(value, where + "speed");
+                cur.has_speed = true;
+            } else if (key == "direction") {
+                cur.direction_deg = ParseStrictDouble(value, where + "direction");
+                cur.has_direction = true;
+            } else if (key == "ramp_duration") {
+                cur.ramp_duration = ParseStrictDouble(value, where + "ramp_duration");
+            } else if (key == "bodies" && value.empty()) {
+                in_current_bodies = true;
+            } else {
+                ThrowUnknownKey(hydro_file_path, line_number, "'hydrodynamics.current." + key + "'", kCurrentKeys);
+            }
+            return;
+        }
+        if (in_current_bodies && ind == 6 && IsSequenceItem(text)) {
+            if (!ParseYAMLLine(SequenceItemValue(text), key, value) || key != "name" || value.empty()) {
+                throw std::runtime_error(where + "each entry in bodies must start with '- name: <body>'; got \"" +
+                                         text + "\"");
+            }
+            cur.bodies.push_back(seastack::hydro::CurrentBodySettings{value});
+            return;
+        }
+        if (in_current_bodies && ind == 8 && !cur.bodies.empty() && !IsSequenceItem(text) &&
+            ParseYAMLLine(text, key, value)) {
+            std::transform(key.begin(), key.end(), key.begin(), ::tolower);
+            auto& body = cur.bodies.back();
+            const std::string context = where + "body '" + body.name + "': " + key;
+            if (key == "cd") {
+                body.cd = ParseStrictDouble(value, context);
+            } else if (key == "area") {
+                body.area = ParseStrictDouble(value, context);
+            } else if (key == "speed") {
+                body.speed = ParseStrictDouble(value, context);
+                if (body.speed < 0.0) {
+                    throw std::runtime_error(context + " must be >= 0; reverse the flow with direction");
+                }
+            } else {
+                ThrowUnknownKey(hydro_file_path, line_number, "'hydrodynamics.current.bodies." + key + "'",
+                                kCurrentBodyKeys);
+            }
+            return;
+        }
+        throw std::runtime_error(where + "unexpected line \"" + text + "\"; expected speed, direction, "
+                                 "ramp_duration and a bodies list of '- name:' entries with cd and area, "
+                                 "indented 2 spaces per level");
+    };
+
     while (std::getline(file, line)) {
         line_number++;
         // A UTF-8 byte-order mark (some Windows editors) is not part of the first key.
@@ -622,6 +727,16 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
         std::string line_value;
         const bool is_key_line = !IsSequenceItem(trimmed) && ParseYAMLLine(line, line_key, line_value);
         const bool is_header = is_key_line && line_value.empty();
+
+        // current: block (see parse_current_line). Handled before every other
+        // section check; any line at indent <= 2 closes it.
+        if (in_current) {
+            if (indent > 2) {
+                parse_current_line(indent, trimmed);
+                continue;
+            }
+            in_current = in_current_bodies = false;
+        }
 
         // Check for section headers based on indentation
         if (indent == 0 && is_header && line_key == "hydrodynamics") {
@@ -697,6 +812,17 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
             data.divergence.has_any = true;
             continue;
         }
+
+        if (indent == 2 && is_header && line_key == "current") {
+            if (data.current.enabled) {
+                throw std::runtime_error(Location(hydro_file_path, line_number) +
+                                         "'current:' appears twice; give it once");
+            }
+            leave_section();
+            data.current.enabled = true;
+            in_current = true;
+            continue;
+        }
         
         // Any other entry at the section level is a global key or an error.
         // Global keys may follow a section, so close the open section first;
@@ -706,8 +832,9 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
             if (!is_key_line) {
                 throw std::runtime_error(where + "cannot read \"" + trimmed + "\"; expected 'key: value'");
             }
-            static const std::array<const char*, 6> kSections = {"bodies",    "waves",   "excitation",
-                                                                 "radiation", "moordyn", "divergence"};
+            static const std::array<const char*, 7> kSections = {"bodies",    "waves",   "excitation",
+                                                                 "radiation", "moordyn", "divergence",
+                                                                 "current"};
             if (std::find(kSections.begin(), kSections.end(), line_key) != kSections.end()) {
                 throw std::runtime_error(where + "'hydrodynamics." + line_key + "' must be a block: put its keys "
                                          "on the following lines, indented by 4 spaces");
@@ -1527,6 +1654,10 @@ YAMLHydroData ReadHydroYAML(const std::string& hydro_file_path) {
     // Save last partition if still building one
     if (in_waves_partition_item) {
         data.waves.partitions.push_back(current_partition);
+    }
+
+    if (data.current.enabled) {
+        ValidateCurrentSettings(data.current, hydro_file_path);
     }
     
     // Finalize period block validation if it was started

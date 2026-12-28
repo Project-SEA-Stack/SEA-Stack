@@ -163,6 +163,31 @@ struct DivergenceSettings {
     bool has_any = false;                 ///< true if a `divergence:` block was present
 };
 
+/// One body's drag inputs in hydrodynamics.current.bodies.
+struct CurrentBodySettings {
+    std::string name;    ///< Body name from hydrodynamics.bodies
+    double cd = -1.0;    ///< Drag coefficient [-]; < 0 means not given
+    double area = -1.0;  ///< Projected area normal to the current [m^2]; < 0 means not given
+    double speed = -1.0; ///< Current speed at this body [m/s]; < 0 means use current.speed
+};
+
+/**
+ * @brief Optional steady, uniform current (hydrodynamics.current).
+ *
+ * direction_deg is the direction the current flows TOWARD, counter-clockwise
+ * from +x: the waves.direction convention. No block: enabled = false and no
+ * current force component is created.
+ */
+struct CurrentSettings {
+    bool enabled = false;        ///< true if a `current:` block was present
+    double speed = 0.0;          ///< [m/s]
+    bool has_speed = false;
+    double direction_deg = 0.0;  ///< [deg]
+    bool has_direction = false;
+    double ramp_duration = 0.0;  ///< [s] half-cosine ramp on the speed; 0 = none
+    std::vector<CurrentBodySettings> bodies;
+};
+
 /**
  * @brief Top-level container for hydrodynamic configuration data from YAML.
  */
@@ -170,6 +195,7 @@ struct YAMLHydroData {
     std::vector<HydroBody> bodies;
     WaveSettings waves;
     DivergenceSettings divergence;
+    CurrentSettings current;
     
     // ─────────────────────────────────────────────────────────────────────────
     // Nonlinear hydrostatics (DEPRECATED system-level enable)

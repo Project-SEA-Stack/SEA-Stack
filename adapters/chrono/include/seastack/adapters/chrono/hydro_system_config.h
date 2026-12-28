@@ -15,6 +15,7 @@
 #include <seastack/config.h>
 
 #include <seastack/hydro/excitation_types.h>
+#include <seastack/hydro/force_components/current_component.h>
 #include <seastack/hydro/radiation_types.h>
 #include <seastack/hydro/hydro_model_builder.h>
 
@@ -56,6 +57,10 @@ struct HydroSystemConfig {
     // Damping
     std::vector<std::array<double, 6>> linear_damping;
     std::vector<std::array<double, 6>> quadratic_damping;
+
+    // Steady current (hydrodynamics.current); rho is filled from the H5 at build
+    bool current_enabled = false;
+    seastack::hydro::CurrentParameters current;
 
     // Hydrostatics
     std::vector<seastack::hydro::HydroModelBuilder::BodyHydrostaticsConfig>

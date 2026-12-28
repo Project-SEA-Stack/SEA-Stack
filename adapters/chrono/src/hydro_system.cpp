@@ -274,6 +274,12 @@ void HydroSystem::EnsureHydroForcesAndCoupler() {
         builder.WithQuadraticDamping(config_.quadratic_damping);
     }
 
+    if (config_.current_enabled) {
+        auto current = config_.current;
+        current.rho = file_info_.GetRhoVal();
+        builder.AddComponent(std::make_unique<seastack::hydro::CurrentComponent>(std::move(current)));
+    }
+
     if (!config_.diagnostics_output_dir.empty()) {
         builder.WithDiagnosticsOutputDir(config_.diagnostics_output_dir);
     }

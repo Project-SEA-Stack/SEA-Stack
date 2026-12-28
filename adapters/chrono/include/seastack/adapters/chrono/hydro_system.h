@@ -201,6 +201,12 @@ class HydroSystem {
         ThrowIfModelConstructed("SetQuadraticDamping");
         config_.quadratic_damping = per_body;
     }
+    /// Steady current drag correction; rho is taken from the H5 file.
+    void SetCurrent(const seastack::hydro::CurrentParameters& current) {
+        ThrowIfModelConstructed("SetCurrent");
+        config_.current = current;
+        config_.current_enabled = true;
+    }
 
     void SetBodyHydrostatics(
         std::vector<seastack::hydro::HydroModelBuilder::BodyHydrostaticsConfig> configs) {

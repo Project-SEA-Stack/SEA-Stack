@@ -704,6 +704,31 @@ std::unique_ptr<HydroSystem> SetupHydroFromYAML(
 #endif
 
     // ─────────────────────────────────────────────────────────────────────────
+    // Steady current (optional). No current: block = no component.
+    // ─────────────────────────────────────────────────────────────────────────
+    if (hydro_data.current.enabled) {
+        seastack::hydro::CurrentParameters current;
+        current.speed = hydro_data.current.speed;
+        current.direction_deg = hydro_data.current.direction_deg;
+        current.ramp_duration = hydro_data.current.ramp_duration;
+        for (const auto& cb : hydro_data.current.bodies) {
+            const auto it = std::find_if(matched_bodies.begin(), matched_bodies.end(),
+                                         [&](const auto& b) { return b->GetName() == cb.name; });
+            if (it == matched_bodies.end()) {
+                throw std::runtime_error("current: body '" + cb.name +
+                                         "' is not one of the hydrodynamic bodies");
+            }
+            current.bodies.push_back({static_cast<int>(it - matched_bodies.begin()), cb.cd, cb.area, cb.speed});
+            const double body_speed = cb.speed >= 0.0 ? cb.speed : current.speed;
+            LOG_INFO("Current on " << cb.name << ": speed " << body_speed << " m/s toward "
+                                   << current.direction_deg << " deg (CCW from +x), Cd " << cb.cd
+                                   << ", A " << cb.area << " m^2, ramp " << current.ramp_duration
+                                   << " s (source: hydro YAML)");
+        }
+        hydro_system->SetCurrent(current);
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
     // Per-body damping (linear + optional quadratic)
     // ─────────────────────────────────────────────────────────────────────────
     {

@@ -38,6 +38,8 @@ const char* HydroComponentTypeName(seastack::hydro::HydroComponentType type) {
             return "Damping";
         case seastack::hydro::HydroComponentType::kExternal:
             return "External";
+        case seastack::hydro::HydroComponentType::kCurrent:
+            return "Current";
     }
     return "Unknown";
 }
@@ -117,6 +119,7 @@ BodyForces HydroForces::Evaluate(const SystemState& state, double time,
                     break;
                 case HydroComponentType::kDamping:
                 case HydroComponentType::kExternal:
+                case HydroComponentType::kCurrent:
                     profile_stats_.other_seconds += elapsed;
                     profile_stats_.other_calls++;
                     break;

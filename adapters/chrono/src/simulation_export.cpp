@@ -1811,6 +1811,7 @@ void SimulationExporter::Finalize() {
                 case T::kDamping:               return "damping";
                 case T::kMooring:               return "mooring";
                 case T::kExternal:              return "external";
+                case T::kCurrent:               return "current";
                 default:                        return "unknown";
             }
         };
