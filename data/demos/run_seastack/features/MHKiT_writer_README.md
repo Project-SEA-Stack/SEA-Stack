@@ -106,6 +106,19 @@ Narrow the selection to specific days or individual measurements.
 
 NDBC samples at `:10` and `:40` past the hour; the closest measurement within an hour is used and reported.
 
+Only the archive files for the requested years are downloaded.
+
+---
+
+## How parameters are chosen
+
+- **Hs and Tp of a parametric spectrum** come from the *average* of the selected spectra. Hs is therefore the root mean square of the individual records' Hm0, which keeps the mean energy; it can be higher than the "Mean Significant Wave Height" in the statistics block. Regular waves still use that mean.
+- **JONSWAP** fits `gamma` (0.9 to 10) and `Tp` (within ±30% of the measured peak) together, and writes both.
+- `--period` is kept exactly; only `gamma` is then fitted. With a manual `--gamma` nothing is fitted: Tp is `--period`, or the peak period of the averaged spectrum.
+- `--Hs` / `--height` change the amplitude only. The fit is made on the measured shape, so they do not change `gamma` or `Tp`.
+- **Fit error** is `sqrt(∫(model − measured)² df / ∫measured² df)`, with model and measurement at equal variance. The writer also prints it for a Pierson-Moskowitz baseline, and warns when a bound is hit or the spectrum has more than one distinct peak.
+- **One wave source per YAML.** Writing a parametric or regular sea removes `partitions` and eta-file keys (and `gamma` for PM and regular waves); depth, ramp and seed are kept.
+
 ---
 
 ## Data analysis features
@@ -153,7 +166,7 @@ python MHKiT_writer.py --buoy 46050 --plot_spectrum --date 01-01-2020 --time 05:
 ---
 
 ### `--plot_spectrum_pm`
-Plot the measured spectrum against a Pierson-Moskowitz estimate at the same Hm0 and Tp, and print the sum of squared residuals fit error.
+Plot the measured spectrum against a Pierson-Moskowitz estimate at the same Hm0 and Tp, and print the relative fit error.
 
 **Aliases:** `--plot_spectrum_PM`
 
@@ -169,7 +182,7 @@ python MHKiT_writer.py --buoy 46050 --plot_spectrum_pm 2020
 ---
 
 ### `--plot_spectrum_js`
-Plot the measured spectrum against a **fitted** JONSWAP spectrum. Gamma and Tp are least-squares fitted to the measurement (Hs held fixed so total energy matches).
+Plot the measured spectrum against a **fitted** JONSWAP spectrum. Gamma and Tp are least-squares fitted to the measurement (Hs held fixed so total energy matches). `--period` and `--Hs` / `--height` apply here exactly as they do when writing (see [How parameters are chosen](#how-parameters-are-chosen)).
 
 **Aliases:** `--plot_spectrum_JS`, `--plot_spectrum_jonswap`, `--plot_spectrum_JONSWAP`
 
@@ -180,7 +193,9 @@ python MHKiT_writer.py --buoy 46050 --plot_spectrum_js --date 01-01 05-01 --time
 
 <img width="883" height="430" alt="image" src="https://github.com/user-attachments/assets/cbca0aac-7e41-4315-ad02-3bb402dbb5df" />
 
-Technically JONSWAP spectrum is only valid for gamma > 0.1, so if the printed gamma pins below, then the sea is broad or double-peaked (swell + wind sea) and a single-peak JONSWAP cannot represent it. 
+`gamma = 1` is the Pierson-Moskowitz shape. The writer allows 0.9 to 10, for fitted and manual values alike; published normalisation formulas are stated for 1 to 7. If the fit pins at a bound and the error is large, the sea is probably broad or double-peaked (swell + wind sea) and a single-peak JONSWAP cannot represent it.
+
+> **Refit earlier cases.** Versions up to v1.3.0 omitted an exponential in the JONSWAP peak factor, so automatically fitted `gamma` values (and the `Tp` that went with them) were wrong: a true 3.3 was fitted as about 1.15. Regenerate those cases from their source spectra.
 
 ---
 
@@ -341,7 +356,10 @@ To force a value to write to the yaml, instead of using the measured one.
 - `--depth` — water depth [m] (otherwise uses existing yaml defined depth, or if none then taken from buoy metadata)
 - `--seed` — random seed for eta generation (default 42)
 - `--ramp_time` — ramp duration [s], cosine ramp (default 60)
-- `--gamma` — peak enhancement factor, overrides for plotting and yaml writing
+- `--gamma` — peak enhancement factor (0.9 to 10), overrides for plotting and yaml writing
+- `--allow_truncation` — write a custom eta record even though its time step cannot resolve all of the spectrum (see [`--elevation_duration` / `--elevation_dt`](#--elevation_duration----elevation_dt))
+
+Out-of-range or non-finite values, and a YAML without `hydrodynamics.waves`, stop the writer with a non-zero exit code before anything is written.
 
 
 **Override height, period, and depth:**
@@ -377,7 +395,7 @@ Options:
 ```bash
 python MHKiT_writer.py <../path_to_hydro_yaml/case.hydro.yaml> --type irregular --spectrum jonswap --date 01-01-2020 --gamma 1.2
 ```
-This pulls spectrum data for the day 01-01-2020, fits a jonswap function with height, period, and gamma, overrides the gamma with 1.2, then writes this all to the input hydro.yaml file to generate this type of irregular wave.
+This pulls spectrum data for the day 01-01-2020, takes Hs and Tp from the averaged spectrum, uses the given gamma instead of fitting one, then writes this all to the input hydro.yaml file to generate this type of irregular wave.
 
 ---
 
@@ -476,6 +494,8 @@ df = 1 / (n_samples * dt)
 
 so a longer record resolves the spectrum more finely but produces more wave components and a bigger file. At `dt = 0.01 s`, 600 s gives 600 components and a 1.2 MB eta file; 10800 s gives 10790 components and 22 MB.
 
+**The time step limits the frequencies.** A custom record holds nothing above `1 / (2 * dt)`. The writer prints the share of the spectrum's variance the record resolves. If more than 1% would be lost it stops; use a smaller `--elevation_dt`, or pass `--allow_truncation` to leave that energy out. Lost energy is never redistributed into the remaining frequencies.
+
 **Example:**
 ```bash
 python MHKiT_writer.py <path_to_hydro_yaml/case.hydro.yaml> --type irregular --spectrum jonswap --elevation_duration 1200 --elevation_dt 0.01
@@ -525,6 +545,8 @@ Recommended number of partitions are identified using a local-maximum steepest-a
 - `--partitions` → uses the recommended count and initiates writing to the yaml
 - `--partitions 3` → forces 3 partitions
 
+Buoy directional data is read one year at a time: a selection spanning several years is rejected. Every `--date` / `--time` selection must have directional records (nothing is substituted), and the timestamps used are printed. This also applies to `--plot_wavedirection` and `--plot_wavedirection_cos`.
+
 Per partition:
 | YAML key | Derived from |
 |---|---|
@@ -562,7 +584,7 @@ python MHKiT_writer.py <path_to_hydro_yaml/case.hydro.yaml>  --buoy 46050 --date
 ---
 
 ### `--n_omega` / `--n_theta`
-Discretization for directional waves written to `waves.discretization` (defaults 64 and 21).
+Discretization for directional waves written to `waves.discretization` (defaults: `n_omega` from the YAML, else 64; `n_theta` 21).
 
 **Used with:** `--partitions`
 

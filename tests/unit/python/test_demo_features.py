@@ -13,8 +13,16 @@ Analytic references:
   - Significant wave height Hm0 = 4 * sqrt(m0), m0 = integral S(f) df.
   - Bretschneider (Pierson-Moskowitz) spectrum
         S(f) = (5/16) Hs^2 fp^4 f^-5 exp(-5/4 (fp/f)^4)   [m^2/Hz]
-    has m0 = Hs^2 / 16 over 0 < f < inf.
+    has m0 = Hs^2 / 16 over 0 < f < inf, and in closed form
+        m_n = (Hs^2 / 16) (5/4)^(n/4) fp^n Gamma(1 - n/4).
   - Energy-equivalent regular wave height H = Hm0 / sqrt(2).
+
+Published JONSWAP references:
+  - IEC TS 62600-2 Annex C.2, as implemented by mhkit.wave.resource.
+  - DNV-RP-C205 3.5.5: normalising factor A = 1 - 0.287 ln(gamma) and the
+    period ratios Tz/Tp and T1/Tp as polynomials in gamma (1 <= gamma <= 7).
+  - Goda's JONSWAP formula (also used by OpenFOAM's GodaJONSWAP).
+  - Hasselmann et al. (1973) peak widths 0.07 / 0.09 (used by all of the above).
 """
 
 import importlib.util
@@ -285,6 +293,444 @@ def test_writer_spectrum_file_end_to_end(writer, tmp_path):
 
     sim = yaml.safe_load(next(case.glob("*.simulation.yaml")).read_text())["simulation"]
     assert float(sim["end_time"]) == pytest.approx(duration)
+
+    exe = _find_run_seastack()
+    if exe is None:
+        pytest.skip("run_seastack not found (set SEASTACK_RUN_SEASTACK); YAML checks passed")
+    run = subprocess.run([str(exe), "--nogui", "--nobanner", "--quiet", str(case)],
+                         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
+    assert run.returncode == 0, run.stdout[-3000:] + run.stderr[-3000:]
+    assert list((case / "outputs").glob("results*.h5")), "run_seastack wrote no results file"
+
+
+# --------------------------------------------------------------------------
+# MHKiT_writer.py: spectra and fitting against published references
+# --------------------------------------------------------------------------
+
+GAMMAS = (1.0, 1.5, 3.3, 5.0, 7.0, 10.0)
+
+
+def iec_jonswap(freq, hs, tp, gamma):
+    """IEC TS 62600-2 JONSWAP (MHKiT), scaled to variance hs^2/16 on this grid."""
+    import numpy as np
+    from mhkit.wave.resource import jonswap_spectrum
+    from scipy import integrate
+
+    s = np.asarray(jonswap_spectrum(np.array(freq, dtype=float), float(tp), float(hs),
+                                    gamma=float(gamma))).ravel()
+    return s * (hs / 4.0) ** 2 / integrate.trapezoid(s, freq)
+
+
+def goda_jonswap(freq, hs, tp, gamma):
+    """Goda's JONSWAP formula. Its amplitude is defined on H1/3, not Hm0."""
+    import numpy as np
+
+    f = np.asarray(freq, dtype=float)
+    beta = 0.0624 / (0.230 + 0.0336 * gamma - 0.185 / (1.9 + gamma)) * (1.094 - 0.01915 * math.log(gamma))
+    sigma = np.where(f <= 1.0 / tp, 0.07, 0.09)
+    r = np.exp(-((tp * f - 1.0) ** 2) / (2.0 * sigma**2))
+    return beta * hs**2 / f / (tp * f) ** 4 * np.exp(-1.25 / (tp * f) ** 4) * gamma**r
+
+
+@pytest.mark.parametrize("gamma", GAMMAS)
+def test_jonswap_matches_iec_62600_2(writer, gamma):
+    import numpy as np
+
+    f = np.linspace(0.02, 0.50, 481)  # peak, shoulders and tail
+    for hs, tp in ((2.0, 10.0), (0.8, 4.5), (6.0, 15.0)):
+        ref = iec_jonswap(f, hs, tp, gamma)
+        np.testing.assert_allclose(writer.jonswap_spectrum(f, hs, tp, gamma=gamma), ref,
+                                   rtol=1e-10, atol=1e-12 * ref.max())
+
+
+@pytest.mark.parametrize("gamma", GAMMAS)
+def test_fit_recovers_published_spectra(writer, gamma):
+    """Noiseless IEC and Goda spectra: the fit must return their gamma and Tp."""
+    import numpy as np
+    from scipy import integrate
+
+    f = np.linspace(0.02, 0.50, 481)
+    for s in (iec_jonswap(f, 2.0, 10.0, gamma), goda_jonswap(f, 2.0, 10.0, gamma)):
+        hs = 4.0 * math.sqrt(integrate.trapezoid(s, f))
+        g, error, tp, _ = writer.fit_jonswap_gamma(s, f, 10.0, hs)
+        assert g == pytest.approx(gamma, abs=1e-6)
+        assert tp == pytest.approx(10.0, abs=1e-6)
+        assert error < 1e-6
+
+
+def test_pm_period_ratios_match_closed_form(writer):
+    import numpy as np
+    from scipy import integrate
+
+    f = np.geomspace(0.03, 10.0, 40000)
+    s = writer.pm_spectrum(f, 2.0, 10.0)
+    m = {n: integrate.trapezoid(f**n * s, f) for n in (-1, 0, 1, 2)}
+    assert m[0] / m[1] / 10.0 == pytest.approx(1.0 / (1.25**0.25 * math.gamma(0.75)), rel=1e-4)
+    assert math.sqrt(m[0] / m[2]) / 10.0 == pytest.approx(
+        1.0 / (1.25**0.25 * math.sqrt(math.gamma(0.5))), rel=2e-4)
+    assert m[-1] / m[0] / 10.0 == pytest.approx(1.25**-0.25 * math.gamma(1.25), rel=1e-4)
+
+
+@pytest.mark.parametrize("gamma", [1.0, 2.0, 3.3, 5.0, 7.0])  # DNV's validity range
+def test_jonswap_matches_dnv_rp_c205(writer, gamma):
+    import numpy as np
+    from scipy import integrate
+
+    f = np.geomspace(0.03, 10.0, 40000)
+    s = writer.jonswap_spectrum(f, 2.0, 10.0, gamma=gamma)
+    m0, m1, m2 = (integrate.trapezoid(f**n * s, f) for n in (0, 1, 2))
+    tz_tp = 0.6673 + 0.05037 * gamma - 0.006230 * gamma**2 + 0.0003341 * gamma**3
+    t1_tp = 0.7303 + 0.04936 * gamma - 0.006556 * gamma**2 + 0.0003610 * gamma**3
+    assert math.sqrt(m0 / m2) / 10.0 == pytest.approx(tz_tp, rel=0.003)
+    assert m0 / m1 / 10.0 == pytest.approx(t1_tp, rel=0.003)
+    # S_J = A(gamma) * S_PM * gamma^r, and r = 1 at the peak
+    factor = np.interp(0.1, f, s) / (np.interp(0.1, f, writer.pm_spectrum(f, 2.0, 10.0)) * gamma)
+    assert factor == pytest.approx(1.0 - 0.287 * math.log(gamma), rel=0.02)
+
+
+def test_fit_on_uneven_and_mixed_grids(writer):
+    import numpy as np
+    import pandas as pd
+
+    f = np.concatenate([np.arange(0.02, 0.35, 0.005), np.arange(0.35, 0.486, 0.01)])  # NDBC-like
+    fit = writer.fit_spectrum(pd.Series(iec_jonswap(f, 2.0, 10.0, 3.3), index=f))
+    assert (fit.gamma, fit.tp) == (pytest.approx(3.3, abs=1e-3), pytest.approx(10.0, abs=1e-3))
+    assert fit.error < 1e-3 < fit.pm_error
+    assert fit.n_peaks == 1 and not fit.gamma_bound and not fit.tp_bound
+
+    mixed = iec_jonswap(f, 1.5, 16.0, 3.3) + iec_jonswap(f, 1.5, 6.0, 3.3)
+    fit = writer.fit_spectrum(pd.Series(mixed, index=f))
+    assert fit.n_peaks == 2 and fit.error > 0.2
+
+
+def test_fit_works_in_a_fresh_import(writer):
+    code = ("import sys, numpy as np\n"
+            f"sys.path.insert(0, {str(FEATURES_DIR)!r})\n"
+            "import MHKiT_writer as w\n"
+            "f = np.linspace(0.02, 0.5, 97)\n"
+            "print(w.fit_jonswap_gamma(w.jonswap_spectrum(f, 2.0, 10.0), f, 10.0, 2.0)[0])\n")
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=300)
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    assert float(proc.stdout.split()[-1]) == pytest.approx(3.3, abs=1e-6)
+
+
+@pytest.mark.parametrize("freq,dens,message", [
+    ("0.1 0.2 0.2", "1 2 3", "strictly increasing"),
+    ("0.1 0.2 0.3", "1 nan 3", "NaN"),
+    ("0.1 0.2 0.3", "0 0 0", "no energy"),
+])
+def test_spectrum_file_rejects_unusable_data(writer, tmp_path, freq, dens, message):
+    path = tmp_path / "bad.txt"
+    path.write_text(f"{freq}\n{dens}\n")
+    with pytest.raises(ValueError, match=message):
+        writer.load_spectrum_file(str(path))
+
+
+# --------------------------------------------------------------------------
+# MHKiT_writer.py: command line, run in-process with NDBC replaced (offline)
+# --------------------------------------------------------------------------
+
+
+def _times(year):
+    import pandas as pd
+
+    return pd.DatetimeIndex([f"{year}-01-01 00:40", f"{year}-01-01 01:40",
+                             f"{year}-02-01 00:40", f"{year}-03-05 00:40"])
+
+
+def fake_ndbc(writer, monkeypatch, records, directional_times=None):
+    """Serve records {year: (freq, density)} as if downloaded from NDBC.
+
+    Returns the list of archive file names the writer asked for.
+    """
+    import numpy as np
+    import pandas as pd
+    import xarray as xr
+
+    requested = []
+    available = pd.DataFrame({"year": [str(y) for y in records], "filename": [f"file{y}" for y in records]})
+
+    def request_data(parameter, filenames):
+        requested.extend(filenames)
+        out = {}
+        for name in filenames:
+            year = name[4:]
+            freq, dens = records[int(year)]
+            out[year] = pd.DataFrame(np.tile(dens, (len(_times(year)), 1)), index=_times(year), columns=freq)
+        return out
+
+    def request_directional_data(buoy, year):
+        freq, dens = records[int(year)]
+        times = _times(year) if directional_times is None else directional_times
+        ones = np.ones((freq.size, times.size))
+        s = 8.0  # cos2s: r1 = s/(s+1), r2 = s(s-1)/((s+1)(s+2)), coming from 90 deg
+        return xr.Dataset(
+            {name: (("frequency", "date"), values) for name, values in (
+                ("swden", dens[:, None] * ones), ("swdir", 90.0 * ones), ("swdir2", 90.0 * ones),
+                ("swr1", s / (s + 1) * ones), ("swr2", s * (s - 1) / ((s + 1) * (s + 2)) * ones))},
+            coords={"frequency": freq, "date": times})
+
+    monkeypatch.setattr(writer.ndbc, "available_data", lambda parameter, buoy: available)
+    monkeypatch.setattr(writer.ndbc, "request_data", request_data)
+    monkeypatch.setattr(writer.ndbc, "to_datetime_index", lambda parameter, data: data)
+    monkeypatch.setattr(writer.ndbc, "get_buoy_metadata", lambda buoy: {"Water depth": "100 m"})
+    monkeypatch.setattr(writer.ndbc, "request_directional_data", request_directional_data)
+    return requested
+
+
+def run_writer(writer, monkeypatch, capsys, *args):
+    """writer.main() with these arguments; returns (exit code, output)."""
+    import matplotlib.pyplot as plt
+
+    monkeypatch.setattr(plt, "show", lambda *a, **k: None)
+    monkeypatch.setattr(sys, "argv", ["MHKiT_writer.py", *map(str, args), "--no_plot"])
+    code = 0
+    try:
+        writer.main()
+    except SystemExit as exc:
+        code = exc.code or 0
+    plt.close("all")
+    out = capsys.readouterr()
+    return code, out.out + out.err
+
+
+def record(tp=10.0, gamma=3.3, hs=2.0):
+    import numpy as np
+
+    f = np.linspace(0.02, 0.50, 97)  # 0.005 Hz
+    return f, iec_jonswap(f, hs, tp, gamma)
+
+
+@pytest.fixture()
+def sphere_case(tmp_path):
+    """Copy of the sphere regular-wave case; returns its hydro YAML."""
+    (tmp_path / "assets" / "hydroData").mkdir(parents=True)
+    shutil.copy(SPHERE_DIR / "assets" / "hydroData" / "sphere.h5", tmp_path / "assets" / "hydroData")
+    shutil.copytree(SPHERE_DIR / "regular_waves_lin", tmp_path / "case", ignore=shutil.ignore_patterns("outputs"))
+    return tmp_path / "case" / "iea_sphere_regular_waves_lin.hydro.yaml"
+
+
+def waves_of(hydro):
+    import yaml
+
+    return yaml.safe_load(hydro.read_text())["hydrodynamics"]["waves"]
+
+
+def set_waves(writer, hydro, **waves):
+    data = writer._load_hydro_yaml(str(hydro))
+    data["hydrodynamics"]["waves"] = waves
+    writer._dump_hydro_yaml(data, str(hydro))
+
+
+JONSWAP_ARGS = ("--buoy", "1", "--type", "irregular", "--spectrum", "jonswap")
+
+
+def test_writer_saves_fitted_or_fixed_period(writer, monkeypatch, capsys, sphere_case):
+    import numpy as np
+
+    f, s = record(tp=10.23)  # between frequency bins
+    fake_ndbc(writer, monkeypatch, {2020: (f, s)})
+
+    code, out = run_writer(writer, monkeypatch, capsys, sphere_case, *JONSWAP_ARGS)
+    assert code == 0, out
+    waves = waves_of(sphere_case)
+    assert waves["period"] == pytest.approx(10.23, abs=1e-3)
+    assert waves["gamma"] == pytest.approx(3.3, abs=1e-3)
+    # the saved (rounded) values reproduce the measured spectrum
+    model = writer.jonswap_spectrum(f, waves["height"], waves["period"], gamma=waves["gamma"])
+    np.testing.assert_allclose(model, s, atol=2e-3 * s.max())
+
+    code, out = run_writer(writer, monkeypatch, capsys, sphere_case, *JONSWAP_ARGS, "--period", "8")
+    assert code == 0, out
+    assert waves_of(sphere_case)["period"] == 8.0
+    assert waves_of(sphere_case)["gamma"] < 2.0  # refitted with Tp held at 8 s
+
+    for spectrum_args in ((), ("--spectrum", "pm")):  # default and explicit PM
+        code, out = run_writer(writer, monkeypatch, capsys, sphere_case, "--buoy", "1",
+                               "--type", "irregular", *spectrum_args, "--period", "8")
+        assert code == 0, out
+        assert waves_of(sphere_case)["period"] == 8.0
+
+
+def test_writer_height_aliases_change_amplitude_only(writer, monkeypatch, capsys, sphere_case):
+    fake_ndbc(writer, monkeypatch, {2020: record()})
+    written = []
+    for flag in ("--Hs", "--height"):
+        code, out = run_writer(writer, monkeypatch, capsys, sphere_case, *JONSWAP_ARGS, flag, "4")
+        assert code == 0, out
+        written.append(waves_of(sphere_case))
+    assert written[0] == written[1]
+    assert written[0]["height"] == 4.0
+    assert written[0]["gamma"] == pytest.approx(3.3, abs=1e-3)
+
+
+def test_writer_mode_changes_leave_one_wave_source(writer, monkeypatch, capsys, sphere_case):
+    fake_ndbc(writer, monkeypatch, {2020: record()})
+    set_waves(writer, sphere_case, type="irregular", seed=7, ramp_duration=5.0, depth=50.0,
+              discretization={"n_omega": 32, "n_theta": 21},
+              partitions=[{"spectrum": "jonswap", "Hs": 1.0, "Tp": 6.0, "gamma": 2.0}])
+    kept = {"seed": 7, "ramp_duration": 5.0, "depth": 50.0}
+
+    def write(*args):
+        code, out = run_writer(writer, monkeypatch, capsys, sphere_case, "--buoy", "1", *args)
+        assert code == 0, out
+        waves = waves_of(sphere_case)
+        for key in ("ramp_duration", "depth"):
+            assert waves[key] == kept[key]
+        return waves
+
+    waves = write("--type", "irregular", "--spectrum", "jonswap")
+    assert not {"partitions", "discretization"} & set(waves) and waves["seed"] == 7
+
+    waves = write("--type", "irregular", "--spectrum", "custom", "--year", "2020",
+                  "--elevation_duration", "60")
+    assert "eta_file" in waves and not {"height", "period", "gamma", "spectrum"} & set(waves)
+
+    waves = write("--type", "irregular", "--spectrum", "jonswap")
+    assert not {"eta_file", "nfrequencies"} & set(waves)
+
+    data = writer._load_hydro_yaml(str(sphere_case))
+    data["hydrodynamics"]["waves"]["nfrequencies"] = 200  # a deliberate resolution setting
+    writer._dump_hydro_yaml(data, str(sphere_case))
+    waves = write("--type", "irregular", "--spectrum", "pm")
+    assert "gamma" not in waves and waves["nfrequencies"] == 200
+
+    write("--type", "irregular", "--spectrum", "jonswap")
+    waves = write("--type", "regular", "--seed", "7")
+    assert not {"gamma", "spectrum", "partitions", "eta_file"} & set(waves)
+
+
+@pytest.mark.parametrize("args", [("--gamma", "40"), ("--gamma", "nan"), ("--period", "0"),
+                                  ("--Hs", "inf")])
+def test_writer_rejects_bad_numbers_before_writing(writer, monkeypatch, capsys, sphere_case, args):
+    fake_ndbc(writer, monkeypatch, {2020: record()})
+    before = sphere_case.read_bytes()
+    code, out = run_writer(writer, monkeypatch, capsys, sphere_case, *JONSWAP_ARGS, *args)
+    assert code == 2 and "must be" in out
+    assert sphere_case.read_bytes() == before
+
+
+def test_writer_fails_without_waves_section(writer, monkeypatch, capsys, sphere_case, tmp_path):
+    fake_ndbc(writer, monkeypatch, {2020: record()})
+    sphere_case.write_text("hydrodynamics:\n  bodies: []\n")
+    case = sphere_case.parent
+    spec = case / "spec.txt"
+    spec.write_text("\n".join(f"{a} {b}" for a, b in zip(*record())))
+    _directional_csv(case / "dir.csv")
+    before = {p.name: p.read_bytes() for p in case.iterdir() if p.is_file()}
+    for args in (JONSWAP_ARGS, ("--spectrum_file", "spec.txt"),
+                 ("--direction_file", "dir.csv", "--partitions")):
+        code, out = run_writer(writer, monkeypatch, capsys, sphere_case, *args)
+        assert code == 1 and "hydrodynamics.waves" in out, out
+    assert {p.name: p.read_bytes() for p in case.iterdir() if p.is_file()} == before
+
+
+def _directional_csv(path, bearing=90.0, gamma=3.3, s=8.0):
+    """96 frequencies x 36 directions, cos2s spreading, m^2/Hz/deg."""
+    import numpy as np
+
+    f = np.linspace(0.025, 0.500, 96)
+    theta = np.arange(0.0, 360.0, 10.0)
+    d = np.abs(np.cos(0.5 * np.radians(theta - bearing))) ** (2 * s)
+    d /= d.sum() * 10.0
+    table = iec_jonswap(f, 2.0, 10.0, gamma)[:, None] * d[None, :]
+    rows = ["frequency," + ",".join(f"{t:g}" for t in theta)]
+    rows += [",".join(f"{v:.12g}" for v in (fi, *row)) for fi, row in zip(f, table)]
+    path.write_text("\n".join(rows) + "\n")
+
+
+def test_writer_directional_partition_recovers_system(writer, monkeypatch, capsys, sphere_case):
+    _directional_csv(sphere_case.parent / "dir.csv")
+    code, out = run_writer(writer, monkeypatch, capsys, sphere_case, "--direction_file", "dir.csv",
+                           "--partitions", "1")
+    assert code == 0, out
+    (part,) = waves_of(sphere_case)["partitions"]
+    assert part["Hs"] == pytest.approx(2.0, abs=0.005)
+    assert part["Tp"] == pytest.approx(10.0, abs=0.01)
+    assert part["gamma"] == pytest.approx(3.3, abs=0.02)
+    assert part["direction"] == pytest.approx(180.0, abs=0.1)
+    assert part["spreading"]["s"] == pytest.approx(8.0, abs=0.05)
+
+
+@pytest.mark.parametrize("args", [
+    ("--date", "2020-01-01", "--gamma", "1.0", "3.3"),
+    ("--date", "2020-01-01", "--time", "00:40", "--Hs", "3"),
+    ("--year", "2020", "--plot_spectrum_js", "jan", "feb", "--plot_spectrum_pm", "jan", "feb"),
+    ("--year", "2020", "--plot_spectrum_js", "jan", "--plot_spectrum_pm", "jan", "--gamma", "2"),
+    ("--year", "2019", "--plot_spectrum_js", "2020", "--plot_spectrum_pm", "2020", "--height", "3"),
+    ("--year", "2019", "2020", "--gamma", "2", "--Hs", "3"),
+])
+def test_writer_plots_use_the_same_fit(writer, monkeypatch, capsys, tmp_path, args):
+    requested = fake_ndbc(writer, monkeypatch, {2018: record(), 2019: record(), 2020: record()})
+    monkeypatch.chdir(tmp_path)  # the single-month plot saves a PNG to the working directory
+    if "--plot_spectrum_js" not in args:
+        args = (*args, "--plot_spectrum_js", "--plot_spectrum_pm")
+    code, out = run_writer(writer, monkeypatch, capsys, "--buoy", "1", *args)
+    assert code == 0, out
+    fits = re.findall(r"(?<!Manual )gamma=(\d+\.\d+)", out)
+    assert fits and set(fits) == {"3.300"}, out
+    assert "file2018" not in requested  # only the selected years are downloaded
+
+
+@pytest.mark.parametrize("plot", [("--partitions", "1"), ("--plot_wavedirection",),
+                                  ("--plot_wavedirection_cos",)])
+def test_writer_directional_selection_has_no_substitutes(writer, monkeypatch, capsys, sphere_case, plot):
+    fake_ndbc(writer, monkeypatch, {2019: record(), 2020: record()},
+              directional_times=_times(2020)[:2])
+    path = [sphere_case] if plot[0] == "--partitions" else []
+    before = sphere_case.read_bytes()
+
+    code, out = run_writer(writer, monkeypatch, capsys, *path, "--buoy", "1", "--year", "2019", "2020", *plot)
+    assert code == 1 and "one year at a time" in out, out
+    # February has spectra but no directional record
+    code, out = run_writer(writer, monkeypatch, capsys, *path, "--buoy", "1", "--date",
+                           "2020-01-01", "2020-02-01", *plot)
+    assert code == 1 and "no directional record for 2020-02-01" in out, out
+    assert sphere_case.read_bytes() == before
+
+    code, out = run_writer(writer, monkeypatch, capsys, *path, "--buoy", "1", "--date", "2020-01-01", *plot)
+    assert code == 0, out
+    assert "Records used: 2020-01-01 00:40, 2020-01-01 01:40" in out
+
+
+def test_writer_eta_record_truncation(writer, monkeypatch, capsys, sphere_case):
+    case = sphere_case.parent
+    (case / "spec.txt").write_text("\n".join(f"{a} {b}" for a, b in zip(*record())))
+
+    def write(dt, *extra):
+        return run_writer(writer, monkeypatch, capsys, sphere_case, "--spectrum_file", "spec.txt",
+                          "--elevation_duration", "600", "--elevation_dt", dt, *extra)
+
+    code, out = write(0.05)
+    assert code == 0 and "resolved by this record: 100.00%" in out, out
+
+    before = sphere_case.read_bytes()
+    code, out = write(4.0)  # Nyquist 0.125 Hz cuts off much of a 10 s sea
+    assert code == 1 and "would be lost" in out, out
+    code, out = write(40.0, "--allow_truncation")  # Nyquist 0.0125 Hz: nothing left
+    assert code == 1 and "no spectral energy" in out, out
+    assert sphere_case.read_bytes() == before
+
+    code, out = write(4.0, "--allow_truncation")
+    assert code == 0, out
+    kept = float(re.search(r"record: ([0-9.]+)%", out).group(1)) / 100.0
+    target = float(re.search(r"target ([0-9.]+) m", out).group(1))
+    assert target == pytest.approx(2.0 * math.sqrt(kept), rel=0.02)  # lost energy is not moved
+
+
+@pytest.mark.parametrize("mode", ["jonswap", "partitions"])
+def test_writer_parametric_case_runs(writer, monkeypatch, capsys, sphere_case, mode):
+    """Parametric writer output accepted by the solver."""
+    case = sphere_case.parent
+    if mode == "jonswap":
+        fake_ndbc(writer, monkeypatch, {2020: record()})
+        args = JONSWAP_ARGS
+    else:
+        _directional_csv(case / "dir.csv", bearing=270.0)  # travels along +X
+        args = ("--direction_file", "dir.csv", "--partitions", "1")
+    code, out = run_writer(writer, monkeypatch, capsys, sphere_case, *args,
+                           "--elevation_duration", "20", "--ramp_time", "5")
+    assert code == 0, out
 
     exe = _find_run_seastack()
     if exe is None:

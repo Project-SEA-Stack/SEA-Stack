@@ -10,9 +10,11 @@ import matplotlib.dates as mdates
 import yaml
 import io
 import math
+from types import SimpleNamespace
 from ruamel.yaml import YAML
 from scipy import integrate
 from scipy.optimize import minimize, minimize_scalar
+from scipy.signal import find_peaks
 from mhkit import wave
 from mhkit.wave.io import ndbc
 
@@ -210,9 +212,7 @@ def load_spectrum_file(path):
     if np.any(np.diff(freq) <= 0):
         order = np.argsort(freq)
         freq, dens = freq[order], dens[order]
-    if np.any(freq < 0) or np.any(dens < 0):
-        raise ValueError("frequencies and spectral densities must be non-negative")
-    return freq, dens
+    return check_spectrum(freq, dens)
 
 
 
@@ -250,6 +250,10 @@ def load_direction_file(path):
     if np.any(np.diff(freq) <= 0):
         forder = np.argsort(freq)
         freq, S = freq[forder], S[forder, :]
+    if np.any(np.diff(freq) <= 0):
+        raise ValueError("frequencies must not be repeated")
+    if not integrate.trapezoid(S.sum(axis=1), freq) > 0:
+        raise ValueError("spectrum carries no energy")
 
     steps = np.append(np.diff(theta), 360.0 - theta[-1] + theta[0])
     if not np.allclose(steps, steps[0], rtol=1e-3):
@@ -298,6 +302,32 @@ def parse_month(month_input):
 
 
 
+# JONSWAP is only defined for gamma >= 1 by the standard definition; 0.9 is the
+# practical lower limit allowed here (empirical best fits sit just below 1.0).
+# The same domain applies to fitted and manually supplied (--gamma) values.
+GAMMA_MIN = 0.9
+GAMMA_MAX = 10.0
+
+# cos2s spreading exponent limits
+SPREAD_S_MIN = 0.5
+SPREAD_S_MAX = 100.0
+
+
+def _require_positive(**values):
+    for name, value in values.items():
+        if not (np.isfinite(value) and value > 0):
+            raise ValueError(f"{name} must be a finite positive number; got {value}")
+
+
+def _scale_to_hm0(shape, freq, hm0):
+    """Scale a spectral shape so that 4*sqrt(trapz(S)) = hm0."""
+    m0 = float(integrate.trapezoid(shape, freq))
+    if not (np.isfinite(m0) and m0 > 0):
+        raise ValueError("model spectrum has no finite energy on this frequency grid; "
+                         "check the peak period against the frequency range")
+    return shape * ((hm0 / 4.0) ** 2 / m0)
+
+
 def pm_spectrum(freq, hm0, tp):
     """
     Unified Pierson-Moskowitz spectrum function.
@@ -309,7 +339,8 @@ def pm_spectrum(freq, hm0, tp):
     
     Returns: spectrum S(f) normalized so that 4*sqrt(integral(S)) = hm0
     """
-    freq = np.asarray(freq)
+    freq = np.asarray(freq, dtype=float)
+    _require_positive(hm0=hm0, tp=tp)
     fp = 1.0 / tp  # peak frequency
     
     # Avoid division by zero
@@ -319,17 +350,7 @@ def pm_spectrum(freq, hm0, tp):
     exponent = -5.0/4.0 * (fp / safe_freq)**4
     S_unnormalized = (safe_freq**(-5)) * np.exp(exponent)
     
-    # Integrate to get unnormalized zeroth moment
-    m0_unnormalized = integrate.trapezoid(S_unnormalized, freq)
-    
-    # Scale so that 4*sqrt(m0) = hm0 (significant wave height definition)
-    target_m0 = (hm0 / 4.0) ** 2.0
-    if m0_unnormalized > 0:
-        S = S_unnormalized * (target_m0 / m0_unnormalized)
-    else:
-        S = S_unnormalized
-    
-    return S
+    return _scale_to_hm0(S_unnormalized, freq, hm0)
 
 
 
@@ -337,71 +358,39 @@ def jonswap_spectrum(freq, hm0, tp, gamma=3.3):
     """
     Unified JONSWAP spectrum function.
     
-    JONSWAP = C(gamma) * S_PM(f) * gamma^[exp(-(f-fp)²/(2σ²fp²))]
+    JONSWAP = C * S_PM(f) * gamma^[exp(-(f-fp)²/(2σ²fp²))]
     
-    where C(gamma) = integral(S_PM) / integral(S_PM * gamma^peak_factor)
+    with σ = 0.07 for f <= fp and 0.09 above, and C set numerically so that the
+    result carries the requested variance on the supplied grid.
     
     Parameters:
     - freq: frequency array [Hz]
     - hm0: significant wave height [m]
     - tp: peak period [s]
-    - gamma: peak enhancement factor (1-5, typical 3.3)
+    - gamma: peak enhancement factor (typical 3.3; 1 gives Pierson-Moskowitz)
     
     Returns: spectrum S(f) normalized so that 4*sqrt(integral(S)) = hm0
     """
-    freq = np.asarray(freq)
+    freq = np.asarray(freq, dtype=float)
+    _require_positive(hm0=hm0, tp=tp, gamma=gamma)
     fp = 1.0 / tp  # peak frequency
     
-    # Get base PM spectrum
-    S_pm = pm_spectrum(freq, hm0, tp)
-    
-    # Peak enhancement factor: gamma^[-(f - fp)^2 / (2*sigma^2 * fp^2)]
     sigma = np.where(freq <= fp, 0.07, 0.09)
     exponent = -((freq - fp)**2.0) / (2.0 * (sigma**2.0) * (fp**2.0))
-    exponent = np.clip(exponent, -100, 100)
+    peak_factor = np.exp(np.log(gamma) * np.exp(exponent))
     
-    # Compute gamma^exponent
-    if gamma > 0:
-        log_gamma = np.log(gamma)
-        peak_factor = np.exp(np.clip(exponent * log_gamma, -100, 100))
-    else:
-        peak_factor = np.ones_like(freq)
-    
-    # Compute C(gamma) normalization constant to maintain m0 when peak is enhanced
     safe_freq = np.where(freq > 1e-10, freq, 1e-10)
     S_pm_unnormalized = (safe_freq**(-5.0)) * np.exp(-5.0/4.0 * (fp / safe_freq)**4.0)
     
-    integral_pm_unnormalized = integrate.trapezoid(S_pm_unnormalized, freq)
-    integral_pm_enhanced = integrate.trapezoid(S_pm_unnormalized * peak_factor, freq)
-    
-    if integral_pm_enhanced > 0 and np.isfinite(integral_pm_enhanced):
-        c_gamma = integral_pm_unnormalized / integral_pm_enhanced
-    else:
-        c_gamma = 1.0
-    
-    # Apply peak enhancement to normalized PM spectrum
-    # Then renormalize to target Hm0
-    S_jonswap_before_norm = c_gamma * S_pm * peak_factor
-    
-    # Renormalize to target Hm0
-    m0_jonswap = integrate.trapezoid(S_jonswap_before_norm, freq)
-    target_m0 = (hm0 / 4.0) ** 2.0
-    
-    if m0_jonswap > 0 and np.isfinite(m0_jonswap):
-        S = S_jonswap_before_norm * (target_m0 / m0_jonswap)
-    else:
-        S = S_jonswap_before_norm
-    
-    # Ensure no NaNs or infs
-    S = np.nan_to_num(S, nan=0.0, posinf=0.0, neginf=0.0)
-    
-    return S
+    return _scale_to_hm0(S_pm_unnormalized * peak_factor, freq, hm0)
 
 
 
 def jonswap_spectrum_custom(freq, Tp, Hs, gamma=3.3, alpha=0.0081):
     """
     Legacy wrapper - calls unified jonswap_spectrum for backwards compatibility.
+
+    alpha is deprecated and ignored: the amplitude is set by Hs.
     """
     return jonswap_spectrum(freq, Hs, Tp, gamma=gamma)
 
@@ -415,6 +404,41 @@ def pierson_moskowitz_spectrum(freq, hm0, tp):
 
 
 
+def check_spectrum(freq, dens):
+    """Validate a 1-D spectrum and return (freq, dens) as float arrays."""
+    freq = np.asarray(freq, dtype=float)
+    dens = np.asarray(dens, dtype=float)
+    if freq.ndim != 1 or freq.shape != dens.shape or freq.size < 2:
+        raise ValueError("frequencies and spectral densities must be 1-D arrays of equal "
+                         "length with at least two values")
+    if not (np.isfinite(freq).all() and np.isfinite(dens).all()):
+        raise ValueError("spectrum contains missing, NaN or infinite values")
+    if freq[0] < 0 or np.any(np.diff(freq) <= 0):
+        raise ValueError("frequencies must be non-negative and strictly increasing "
+                         "(duplicates are not allowed)")
+    if np.any(dens < 0):
+        raise ValueError("spectral densities must be non-negative")
+    if not integrate.trapezoid(dens, freq) > 0:
+        raise ValueError("spectrum carries no energy")
+    return freq, dens
+
+
+
+def relative_spectral_error(model, measured, freq):
+    """sqrt( int (model - measured)^2 df / int measured^2 df ).
+
+    Integrating over frequency keeps densely sampled bands from dominating on
+    uneven grids.
+    """
+    measured = np.asarray(measured, dtype=float)
+    freq = np.asarray(freq, dtype=float)
+    den = float(integrate.trapezoid(measured ** 2, freq))
+    if not (np.isfinite(den) and den > 0):
+        raise ValueError("invalid reference energy")
+    return float(np.sqrt(integrate.trapezoid((np.asarray(model) - measured) ** 2, freq) / den))
+
+
+
 def fit_jonswap_gamma(measured_spectrum, freq, Tp, Hs, gamma_initial=3.3, fit_tp=True):
     """
     Fit a JONSWAP spectrum to a measured spectrum by least squares.
@@ -423,28 +447,34 @@ def fit_jonswap_gamma(measured_spectrum, freq, Tp, Hs, gamma_initial=3.3, fit_tp
     Refining Tp matters because the measured Tp comes from the single highest
     spectral bin, which is noisy and can land on the wrong lobe of a broad or
     double-peaked sea. Hs is held fixed so the fitted spectrum keeps the same
-    total energy (m0) as the measurement.
+    total energy (m0) as the measurement. With fit_tp=False, Tp is held exactly.
 
-    gamma is constrained to [GAMMA_MIN, GAMMA_MAX]; JONSWAP is undefined below 1
-    by the standard definition.
+    gamma is constrained to [GAMMA_MIN, GAMMA_MAX]; gamma_initial is one of the
+    starting points of the search.
 
-    Returns: (gamma_fit, error, tp_fit, hit_bound)
+    Returns: (gamma_fit, error, tp_fit, hit_bound), where error is the
+    relative_spectral_error of the fit and hit_bound flags a gamma bound.
     """
-    freq_array = np.asarray(freq)
+    freq_array, measured_values = check_spectrum(
+        freq, getattr(measured_spectrum, 'values', measured_spectrum))
     Tp = float(Tp)
     Hs = float(Hs)
+    _require_positive(Tp=Tp, Hs=Hs)
+    if not GAMMA_MIN <= gamma_initial <= GAMMA_MAX:
+        raise ValueError(f"gamma_initial must be within [{GAMMA_MIN}, {GAMMA_MAX}]; "
+                         f"got {gamma_initial}")
+    den = float(integrate.trapezoid(measured_values ** 2, freq_array))
 
-    if hasattr(measured_spectrum, 'values'):
-        measured_values = measured_spectrum.values
-    else:
-        measured_values = np.asarray(measured_spectrum)
-
-    def sse(gamma, tp):
-        """Sum of squared error between measured spectrum and JONSWAP."""
-        if not np.isfinite(gamma) or not np.isfinite(tp) or tp <= 0:
+    def loss(gamma, tp):
+        """Integrated squared error, normalised by the measured spectrum."""
+        try:
+            model = jonswap_spectrum(freq_array, Hs, tp, gamma=float(gamma))
+        except ValueError:
             return 1e12
-        js_spectrum = jonswap_spectrum(freq_array, Hs, tp, gamma=float(gamma))
-        return float(np.sum((measured_values - js_spectrum) ** 2))
+        return float(integrate.trapezoid((model - measured_values) ** 2, freq_array) / den)
+
+    def usable(res):
+        return res.success and np.all(np.isfinite(res.x)) and np.isfinite(res.fun) and res.fun < 1e12
 
     if fit_tp:
         # Allow the peak period to move +/-30% around the measured value
@@ -454,32 +484,99 @@ def fit_jonswap_gamma(measured_spectrum, freq, Tp, Hs, gamma_initial=3.3, fit_tp
             gamma, tp = float(params[0]), float(params[1])
             if not (GAMMA_MIN <= gamma <= GAMMA_MAX) or not (tp_lo <= tp <= tp_hi):
                 return 1e12
-            return sse(gamma, tp)
+            return loss(gamma, tp)
 
-        best = None
         # Multi-start so the optimizer does not settle in a local minimum
-        for g0 in (1.0, 2.0, 3.3, 5.0):
-            for t0 in (Tp, 0.9 * Tp, 1.1 * Tp):
-                res = minimize(objective, x0=[g0, t0], method='Nelder-Mead',
-                               options={'maxiter': 800, 'xatol': 1e-6, 'fatol': 1e-9})
-                if best is None or res.fun < best.fun:
-                    best = res
+        candidates = [
+            minimize(objective, x0=[g0, t0], method='Nelder-Mead',
+                     options={'maxiter': 2000, 'xatol': 1e-8, 'fatol': 1e-14})
+            for g0 in (gamma_initial, 1.0, 2.0, 5.0)
+            for t0 in (Tp, 0.9 * Tp, 1.1 * Tp)
+        ]
+    else:
+        jonswap_spectrum(freq_array, Hs, Tp)  # a fixed Tp off the grid fails with the reason
+        # Gamma-only fit on a bounded 1-D problem
+        candidates = [minimize_scalar(lambda g: loss(g, Tp), bounds=(GAMMA_MIN, GAMMA_MAX),
+                                      method='bounded', options={'xatol': 1e-8})]
 
+    candidates = [res for res in candidates if usable(res)]
+    if not candidates:
+        raise RuntimeError("JONSWAP fit did not converge")
+    best = min(candidates, key=lambda res: res.fun)
+
+    if fit_tp:
         gamma_fit = float(np.clip(best.x[0], GAMMA_MIN, GAMMA_MAX))
         tp_fit = float(np.clip(best.x[1], tp_lo, tp_hi))
-        final_error = sse(gamma_fit, tp_fit)
     else:
-        # Gamma-only fit on a bounded 1-D problem
-        res = minimize_scalar(lambda g: sse(g, Tp), bounds=(GAMMA_MIN, GAMMA_MAX),
-                              method='bounded', options={'xatol': 1e-6})
-        gamma_fit = float(np.clip(res.x, GAMMA_MIN, GAMMA_MAX))
+        gamma_fit = float(np.clip(best.x, GAMMA_MIN, GAMMA_MAX))
         tp_fit = Tp
-        final_error = sse(gamma_fit, tp_fit)
+    final_error = float(np.sqrt(loss(gamma_fit, tp_fit)))
 
     # Flag when the fit is pinned to a gamma bound (means JONSWAP cannot match the shape)
     hit_bound = (abs(gamma_fit - GAMMA_MIN) < 1e-3) or (abs(gamma_fit - GAMMA_MAX) < 1e-3)
 
     return gamma_fit, final_error, tp_fit, hit_bound
+
+
+
+def count_peaks(dens):
+    """Number of distinct spectral peaks (prominence at least 20% of the maximum)."""
+    dens = np.asarray(dens, dtype=float)
+    return len(find_peaks(dens, prominence=0.2 * dens.max())[0])
+
+
+
+def shape_error(freq, dens, tp, gamma):
+    """relative_spectral_error of a JONSWAP shape drawn at the measured variance."""
+    freq, dens = check_spectrum(freq, dens)
+    hs = 4.0 * np.sqrt(integrate.trapezoid(dens, freq))
+    return relative_spectral_error(jonswap_spectrum(freq, hs, tp, gamma=gamma), dens, freq)
+
+
+
+def fit_spectrum(spectrum, tp_fixed=None):
+    """Fit gamma and Tp to a measured spectrum (a Series indexed by frequency [Hz]).
+
+    The YAML writer and every plot use this, so they report the same numbers. The
+    fit is made at the measured variance, so an Hs override changes amplitude
+    only. tp_fixed (--period) is kept exactly and only gamma is fitted. gamma and
+    a fitted Tp are rounded as they are saved, and error is computed from those.
+    """
+    freq, dens = check_spectrum(spectrum.index.astype(float), spectrum.values)
+    hs = float(4.0 * np.sqrt(integrate.trapezoid(dens, freq)))
+    positive = freq > 0
+    tp0 = float(tp_fixed) if tp_fixed is not None \
+        else float(1.0 / freq[positive][np.argmax(dens[positive])])
+    gamma, _, tp, gamma_bound = fit_jonswap_gamma(dens, freq, tp0, hs, fit_tp=tp_fixed is None)
+    gamma = round(gamma, 4)
+    tp = tp0 if tp_fixed is not None else round(tp, 4)
+    return SimpleNamespace(
+        gamma=gamma,
+        tp=tp,
+        error=shape_error(freq, dens, tp, gamma),
+        pm_error=shape_error(freq, dens, tp0, 1.0),
+        gamma_bound=gamma_bound,
+        tp_bound=tp_fixed is None and not 0.701 * tp0 < tp < 1.299 * tp0,
+        n_peaks=count_peaks(dens),
+    )
+
+
+
+def fit_summary(fit):
+    return f"rel. error {100 * fit.error:.1f}% (PM baseline {100 * fit.pm_error:.1f}%)"
+
+
+
+def print_fit_notes(fit, indent="  "):
+    if fit.gamma_bound:
+        print(f"{indent}NOTE: gamma is pinned at the {GAMMA_MIN}-{GAMMA_MAX} bound. If the error is "
+              f"close to the PM baseline and small, the sea is PM-like;")
+        print(f"{indent}      a large error means a single-peak JONSWAP cannot represent it.")
+    if fit.tp_bound:
+        print(f"{indent}NOTE: Tp is pinned at the +/-30% search limit around the measured peak period.")
+    if fit.n_peaks > 1:
+        print(f"{indent}WARNING: the spectrum has {fit.n_peaks} distinct peaks (swell + wind sea?); "
+              f"one JONSWAP system may not represent it. Consider --partitions.")
 
 
 
@@ -641,6 +738,102 @@ def update_simulation_yaml(sim_path, end_time=None, time_step=None, reason=""):
     for key in wanted:
         if key not in changed:
             print(f"\nWARNING: no '{key}' key found under 'simulation:' in {sim_path}")
+
+
+# Largest share of the variance a custom eta record may leave out without --allow_truncation
+MAX_TRUNCATED_VARIANCE = 0.01
+
+
+def fit_record_grid(freq_measured, S_measured, freq_record, S_record):
+    """Scale an interpolated spectrum to the variance the record grid can resolve.
+
+    The scaling corrects interpolation error only. Energy above the grid's top
+    frequency is reported as lost, never moved into the retained bins.
+
+    Returns (scaled S_record, m0 of the measured spectrum, retained fraction).
+    """
+    freq_measured, S_measured = check_spectrum(freq_measured, S_measured)
+    m0_measured = float(integrate.trapezoid(S_measured, freq_measured))
+
+    cutoff = min(float(freq_record[-1]), float(freq_measured[-1]))
+    below = freq_measured < cutoff
+    freq_kept = np.append(freq_measured[below], cutoff)
+    S_kept = np.append(S_measured[below], np.interp(cutoff, freq_measured, S_measured))
+    m0_kept = float(integrate.trapezoid(S_kept, freq_kept))
+
+    m0_record = float(integrate.trapezoid(S_record, freq_record))
+    if not (m0_kept > 0 and m0_record > 0):
+        raise ValueError("no spectral energy falls on the record's frequency grid")
+    return S_record * (m0_kept / m0_record), m0_measured, min(m0_kept / m0_measured, 1.0)
+
+
+
+#~~~~~~~~~~~~~~ Record selection helpers ~~~~~~~~~~~~~~
+
+def requested_years(selected_years, targets, flag_value_lists):
+    """Every year this run can read: --year, --date and years given to plot flags."""
+    years = {int(y) for y in selected_years} | {t['timestamp'].year for t in targets}
+    for values in flag_value_lists:
+        for value in values:
+            try:
+                number = int(value)
+            except (TypeError, ValueError):
+                continue
+            if number >= 1900:
+                years.add(number)
+    return years
+
+
+
+def archive_filenames(available, years):
+    """NDBC archive file names for the given years only, so nothing else is fetched."""
+    return available.loc[available["year"].astype(int).isin(years), "filename"]
+
+
+
+def directional_year(override, targets, selected_years):
+    """The single year of directional data to read; several years are not combined."""
+    if override is not None:
+        return override
+    years = sorted({t['timestamp'].year for t in targets} if targets else set(selected_years))
+    if len(years) != 1:
+        raise ValueError(f"directional data is read one year at a time, but the selection covers "
+                         f"{years or 'no available year'}; choose one with --year")
+    return years[0]
+
+
+
+def select_directional_records(times, targets):
+    """Mask of the directional records for the --date / --time selection.
+
+    Every selection must be present: nothing is substituted for a missing date.
+    A single time matches the nearest record within 1 hour.
+    """
+    mask = np.zeros(len(times), dtype=bool)
+    for target in targets:
+        ts = target['timestamp']
+        if target['kind'] == 'range':
+            hit = np.asarray((times >= ts) & (times <= target['end']))
+        elif target['kind'] == 'daily':
+            hit = np.asarray(times.normalize() == ts.normalize())
+        else:
+            nearest = times[np.argmin(np.abs(times - ts))]
+            hit = np.asarray(times == nearest) if abs((nearest - ts).total_seconds()) < 3600 \
+                else np.zeros(len(times), dtype=bool)
+        if not hit.any():
+            raise ValueError(f"no directional record for {target['label']}")
+        mask |= hit
+    return mask
+
+
+
+def describe_times(times):
+    """The timestamps actually used, listed in full when there are only a few."""
+    stamps = [f"{t:%Y-%m-%d %H:%M}" for t in times]
+    if len(stamps) <= 6:
+        return ", ".join(stamps)
+    return f"{len(stamps)} records from {stamps[0]} to {stamps[-1]}"
+
 
 
 #~~~~~~~~~~~~~~ Parse year specification ~~~~~~~~~~~~~~
@@ -828,8 +1021,9 @@ parser.add_argument(
 parser.add_argument(
     "--n_omega",
     type=int,
-    default=64,
-    help="[--partitions] Number of frequency bins written to waves.discretization.n_omega. Default: 64"
+    default=None,
+    help="[--partitions] Number of frequency bins written to waves.discretization.n_omega. "
+         "Default: the YAML's current value, else 64"
 )
 parser.add_argument(
     "--n_theta",
@@ -870,6 +1064,11 @@ parser.add_argument(
     type=str,
     default=None,
     help="[--spectrum custom] Eta file: a bare name, a path relative to the YAML directory, or an absolute path. If the file ALREADY EXISTS it is used as-is - no buoy data is downloaded, no record is generated and the file is not rewritten. Otherwise it is the name of the eta file written next to the YAML. Default: <yaml stem>_eta.txt"
+)
+parser.add_argument(
+    "--allow_truncation",
+    action="store_true",
+    help="[--spectrum custom] Write the eta record even though --elevation_dt cannot resolve more than 1%% of the spectrum's variance. That energy is left out."
 )
 parser.add_argument(
     "--eta_method",
@@ -951,7 +1150,7 @@ parser.add_argument(
     nargs="*",
     type=float,
     action='append',
-    help="Manual gamma (peak enhancement factor) values to plot alongside fitted JONSWAP. Can be used as: --gamma 1.0 1.5 or --gamma 1.0 --gamma 1.5 (e.g., --gamma 0.5 1.0 2.5)"
+    help="Manual gamma (peak enhancement factor) values, 0.9 to 10, to plot alongside fitted JONSWAP; the first one is written with --spectrum jonswap. Can be used as: --gamma 1.0 1.5 or --gamma 1.0 --gamma 1.5"
 )
 parser.add_argument(
     "--plot_wind",
@@ -981,7 +1180,7 @@ parser.add_argument(
 
 
 def main():
-    global GAMMA_MAX, GAMMA_MIN, SPREAD_S_MAX, SPREAD_S_MIN, _names, _plt_show, _save_base
+    global _names, _plt_show, _save_base
     global _save_dir, _save_name, _save_period, _save_used, args, available_years, buoy_number
     global cell_E, d_theta, df_dir, end_ts, extract_targets, freq_dir, labels, labels0
     global ndbc_data, plot_feature, plot_period, selected_years, single_measurement_date
@@ -1057,6 +1256,20 @@ def main():
         args.gamma = [g for sublist in args.gamma for g in sublist] if any(isinstance(i, list) for i in args.gamma) else args.gamma
     else:
         args.gamma = []
+
+    # Reject bad numbers before anything is downloaded or written
+    bad_gamma = [g for g in args.gamma if not GAMMA_MIN <= g <= GAMMA_MAX]
+    if bad_gamma:
+        parser.error(f"--gamma values must be within [{GAMMA_MIN}, {GAMMA_MAX}]; got {bad_gamma}")
+    for name in ("height", "significant_height", "period", "depth", "n_omega", "n_theta",
+                 "elevation_duration", "elevation_dt"):
+        value = getattr(args, name)
+        if value is not None and not (math.isfinite(value) and value > 0):
+            parser.error(f"--{name} must be a finite positive number; got {value}")
+    if args.ramp_time is not None and not (math.isfinite(args.ramp_time) and args.ramp_time >= 0):
+        parser.error(f"--ramp_time must be a finite number of at least 0; got {args.ramp_time}")
+    if args.spread is not None and not all(math.isfinite(v) for v in args.spread):
+        parser.error(f"--spread values must be finite; got {args.spread}")
 
     # --date alone gives a daily average per date; --date + --time gives a single raw
     # measurement per date/time pair. Multiple values form a cross product, overlaid.
@@ -1246,6 +1459,14 @@ def main():
                 else:
                     print(f"       No .yaml files found in {target_dir}")
             print("       This script updates an existing hydro YAML; it does not create one.")
+            exit(1)
+        # Checked here so a YAML without the section fails before the eta record or
+        # the simulation YAML is written
+        with open(yaml_file_path, 'r') as f:
+            existing_yaml = yaml.safe_load(f)
+        hydrodynamics = (existing_yaml or {}).get('hydrodynamics')
+        if not isinstance(hydrodynamics, dict) or not isinstance(hydrodynamics.get('waves'), dict):
+            print(f"ERROR: 'hydrodynamics.waves' section not found in {yaml_file_path}")
             exit(1)
 
     #~~~~~~~~~~~~~~ Existing eta file -> YAML (no buoy data needed) ~~~~~~~~~~~~~~~~
@@ -1532,12 +1753,6 @@ def main():
             source_title = spectrum_label
 
 
-    # JONSWAP is only defined for gamma >= 1 by the standard definition; 0.9 is the
-    # practical lower limit allowed here (empirical best fits sit just below 1.0).
-    GAMMA_MIN = 0.9
-    GAMMA_MAX = 10.0
-
-
     # --plot_wavedirection_cos mixes a partition count with an optional year and months.
     # --plot_wavedirection_cos selects the period only; the partition count comes from
     # --partitions. Runs after parse_month because it calls it.
@@ -1560,10 +1775,6 @@ def main():
                          f"4-digit year and/or months (jan, feb, ... or 1-12)")
         dir_months = sorted(set(_months)) or None
         args.plot_wavedirection_cos = True
-
-
-    SPREAD_S_MIN = 0.5
-    SPREAD_S_MAX = 100.0
 
 
     water_depth = None
@@ -1635,9 +1846,13 @@ def main():
             if not is_default:
                 print(f"Using years: {selected_years}")
 
-        filenames = ndbc_available_data["filename"]
+        wanted_years = requested_years(
+            selected_years, extract_targets,
+            (plot_spectrum_values, plot_spectrum_pm_values, plot_spectrum_js_values,
+             plot_wavestats_values, plot_heatmap_values, plot_wind_values))
+        filenames = archive_filenames(ndbc_available_data, wanted_years)
         try:
-            raw_data = ndbc.request_data(parameter, filenames)
+            raw_data = ndbc.request_data(parameter, filenames) if len(filenames) else {}
         except Exception as e:
             print(f"ERROR: Could not fetch NDBC data: {e}")
             exit(1)
@@ -1654,8 +1869,10 @@ def main():
         try:
             wind_parameter = "stdmet"
             wind_ndbc_available = ndbc.available_data(wind_parameter, buoy_number)
-            wind_filenames = wind_ndbc_available["filename"]
-            wind_raw = ndbc.request_data(wind_parameter, wind_filenames)
+            wind_filenames = archive_filenames(
+                wind_ndbc_available,
+                requested_years(selected_years, extract_targets, (plot_wind_values,)))
+            wind_raw = ndbc.request_data(wind_parameter, wind_filenames) if len(wind_filenames) else {}
 
             for year in wind_raw:
                 year_wind_data = wind_raw[year]
@@ -1913,8 +2130,11 @@ def main():
                       f"Partition directions are refined sub-bin, but s is fitted against")
                 print(f"        only {len(thetas_deg)} points, so treat the spread as approximate.")
         else:
-            dir_year = (dir_year_override if dir_year_override is not None
-                        else (selected_years[0] if selected_years else available_years[-1]))
+            try:
+                dir_year = directional_year(dir_year_override, extract_targets, selected_years)
+            except ValueError as e:
+                print(f"ERROR: {e}")
+                exit(1)
             try:
                 dir_all = ndbc.request_directional_data(buoy_number, dir_year)
             except Exception as e:
@@ -1938,23 +2158,16 @@ def main():
 
             if extract_targets:
                 dd = pd.DatetimeIndex(dir_clean.date.values)
-                mask = np.zeros(len(dd), dtype=bool)
-                for t in extract_targets:
-                    if t['kind'] == 'range':
-                        mask |= (dd >= t['timestamp']) & (dd <= t['end'])
-                    elif t['kind'] == 'daily':
-                        mask |= (dd.normalize() == t['timestamp'].normalize())
-                    else:
-                        near = dd[np.argmin(np.abs(dd - t['timestamp']))]
-                        if abs((near - t['timestamp']).total_seconds()) < 3600:
-                            mask |= (dd == near)
-                if mask.any():
-                    dir_clean = dir_clean.isel(date=np.flatnonzero(mask))
-                    labels = [t['label'] for t in extract_targets]
-                    dir_label = labels[0] if len(labels) == 1 else f"{labels[0]} ... {labels[-1]}"
-                else:
-                    print(f"  WARNING: no directional records in the selection; using all of {dir_year}")
+                try:
+                    mask = select_directional_records(dd, extract_targets)
+                except ValueError as e:
+                    print(f"ERROR: {e}")
+                    exit(1)
+                dir_clean = dir_clean.isel(date=np.flatnonzero(mask))
+                labels = [t['label'] for t in extract_targets]
+                dir_label = labels[0] if len(labels) == 1 else f"{labels[0]} ... {labels[-1]}"
             print(f"  Source: {len(dir_clean.date)} directional records ({dir_label})")
+            print(f"  Records used: {describe_times(pd.DatetimeIndex(dir_clean.date.values))}")
 
             # Average the moments as vectors; averaging the angles directly is wrong
             _rad = np.deg2rad
@@ -2174,7 +2387,7 @@ def main():
         for lbl in alive:
             sel = (labels == lbl)
             E_p = float(cell_E[sel].sum())
-            if E_p <= 0:
+            if E_p <= 0 or round(float(4.0 * np.sqrt(E_p)), 3) <= 0:
                 continue
 
             m0 = E_p
@@ -2220,8 +2433,18 @@ def main():
             # normalises m0 over whatever axis it is handed, so fitting on the band and
             # reconstructing on freq_dir would scale the two curves differently; the
             # zeros outside the band also make the fit pay for energy put in the tail.
+            fit = None
             if len(band) >= 4:
-                gamma_fit, _e, Tp, _hb = fit_jonswap_gamma(S_p, freq_dir, Tp_bin, Hs)
+                fit_hs = 4.0 * np.sqrt(integrate.trapezoid(S_p, freq_dir))
+                gamma_fit, fit_error_rel, Tp, gamma_bound = fit_jonswap_gamma(
+                    S_p, freq_dir, Tp_bin, fit_hs)
+                fit = SimpleNamespace(
+                    error=fit_error_rel,
+                    pm_error=shape_error(freq_dir, S_p, Tp_bin, 1.0),
+                    gamma_bound=gamma_bound,
+                    tp_bound=not 0.701 * Tp_bin < Tp < 1.299 * Tp_bin,
+                    n_peaks=1,
+                )
             else:
                 gamma_fit = 3.3
 
@@ -2243,6 +2466,11 @@ def main():
                   f"{100 * E_p / total_E:.1f}% of energy")
             print(f"    Hs = {Hs:.3f} m   Tp = {Tp:.2f} s   gamma = {gamma_fit:.3f}"
                   f"   (peak bin Tp was {Tp_bin:.2f} s)")
+            if fit is None:
+                print(f"    NOTE: only {len(band)} frequency bin(s); gamma not fitted, using 3.3")
+            else:
+                print(f"    JONSWAP fit: {fit_summary(fit)}")
+                print_fit_notes(fit, indent="    ")
             print(f"    peak direction: {theta_from:.1f} deg compass, waves coming from "
                   f"-> {direction_deg:.1f} deg sea-stack (toward, CCW from +X)")
             print(f"    circular mean was {theta_mean:.1f} deg compass "
@@ -2469,20 +2697,30 @@ def main():
         f_max = float(freq_measured.max())
 
         nyquist = 1.0 / (2.0 * dt)
-        if f_max > nyquist:
-            print(f"  WARNING: spectrum extends to {f_max:.3f} Hz but the Nyquist frequency for "
-                  f"dt={dt} s is {nyquist:.3f} Hz. Energy above Nyquist will alias; "
-                  f"reduce --elevation_dt to resolve it.")
 
         # Interpolate; energy outside the measured band is zero (no extrapolation)
         S_uniform = np.interp(freq_uniform, freq_measured, S_measured, left=0.0, right=0.0)
         S_uniform[freq_uniform < freq_measured.min()] = 0.0
 
-        # Preserve total variance (m0) so Hm0 of the realization matches the measurement
-        m0_measured = float(integrate.trapezoid(S_measured, freq_measured))
-        m0_uniform = float(integrate.trapezoid(S_uniform, freq_uniform))
-        if m0_uniform > 0:
-            S_uniform *= (m0_measured / m0_uniform)
+        try:
+            S_uniform, m0_measured, retained = fit_record_grid(
+                freq_measured, S_measured, freq_uniform, S_uniform)
+        except ValueError as e:
+            print(f"ERROR: {e}")
+            print(f"       Nyquist is {nyquist:.3f} Hz for dt={dt} s and df = {df_uniform:.6f} Hz. "
+                  f"Use a smaller --elevation_dt or a longer --elevation_duration.")
+            exit(1)
+
+        print(f"  Variance resolved by this record: {retained:.2%} "
+              f"(Nyquist {nyquist:.3f} Hz, df = {df_uniform:.6f} Hz)")
+        if retained < 1.0 - MAX_TRUNCATED_VARIANCE:
+            if not args.allow_truncation:
+                print(f"ERROR: the spectrum extends to {f_max:.3f} Hz, above what dt={dt} s can "
+                      f"resolve; {1.0 - retained:.1%} of its variance would be lost.")
+                print(f"       Use --elevation_dt {0.5 / f_max:.3g} or smaller, or pass "
+                      f"--allow_truncation to write the record without that energy.")
+                exit(1)
+            print(f"  WARNING: --allow_truncation: {1.0 - retained:.1%} of the variance is left out.")
 
         hm0_measured = 4.0 * np.sqrt(m0_measured)
         hm0_uniform = 4.0 * np.sqrt(float(integrate.trapezoid(S_uniform, freq_uniform)))
@@ -2519,7 +2757,7 @@ def main():
 
         hm0_realized = 4.0 * np.std(eta_values)
         print(f"  Elevation range: {eta_values.min():.3f} to {eta_values.max():.3f} m")
-        print(f"  Realized Hm0 (4*sigma) = {hm0_realized:.4f} m (target {hm0_measured:.4f} m)")
+        print(f"  Realized Hm0 (4*sigma) = {hm0_realized:.4f} m (target {hm0_uniform:.4f} m)")
 
         # Write the eta file next to the YAML
         if args.elevation_file:
@@ -2586,11 +2824,15 @@ def main():
             exit(1)
 
         # Rebuilt from scratch: height / period / spectrum / eta_file are all ignored
-        # by sea-stack once partitions are present.
+        # by sea-stack once partitions are present. The case's own seed and frequency
+        # resolution are kept unless overridden.
+        previous = yaml_data['hydrodynamics']['waves']
+        if args.n_omega is None:
+            args.n_omega = int((previous.get('discretization') or {}).get('n_omega') or 64)
         waves_block = {
             'type': 'irregular',
             'discretization': {'n_omega': int(args.n_omega), 'n_theta': int(args.n_theta)},
-            'seed': int(args.seed) if args.seed is not None else 42,
+            'seed': int(args.seed) if args.seed is not None else int(previous.get('seed') or 42),
             'partitions': wave_partitions,
         }
         ramp, ramp_type, ramp_source = _resolve_ramp(yaml_data['hydrodynamics']['waves'])
@@ -2629,108 +2871,92 @@ def main():
             # block is rebuilt rather than layered on top of what a previous run left.
             custom_eta = (wave_type == "irregular" and args.spectrum == "custom")
 
-            yaml_data['hydrodynamics']['waves']['type'] = wave_type
+            waves = yaml_data['hydrodynamics']['waves']
+            previous_eta = 'eta_file' in waves or 'eta_file_path' in waves
+            previous_partitions = 'partitions' in waves
+            waves['type'] = wave_type
 
+            spectrum_type = None
+            fit = None
             if not custom_eta:
-                # waves.height is crest-to-trough for a regular wave but Hs for an irregular
-                # spectrum, so the regular case writes the energy-equivalent Hm0/sqrt(2).
-                height_value, height_source = _resolve_height(wave_type, Hs_rep)
-                period_value = args.period if args.period is not None else Te_rep
-
-                yaml_data['hydrodynamics']['waves']['height'] = float(round(height_value, 2))
-                yaml_data['hydrodynamics']['waves']['period'] = float(round(period_value, 2))
-
-            # Handle spectrum: only for irregular waves
-            if wave_type == "irregular":
-                if args.spectrum == "custom":
-                    # dft -> BuildFromEtaFile gives discrete components and a spatial free
-                    # surface, so the GUI wireframe renders. irf -> EtaTableWaveField is a
-                    # point time series: kinematics are zero and no wireframe is drawn.
-                    waves_block = {'type': wave_type}
-
-                    if args.eta_method == "irf":
-                        waves_block['method'] = "irf_convolution"
-                        waves_block['eta_file'] = eta_file_name
+                if wave_type == "irregular":
+                    spectrum_type = "jonswap" if (args.spectrum or "").lower() in ("jonswap", "js") \
+                        else "pierson_moskowitz"
+                    # Average the spectra first, then take Hs and Tp from the average (as
+                    # the plots do). Averaging per-record Hs would lose energy, and the
+                    # mean of per-record Tp need not be a peak of anything.
+                    avg_spectrum = all_swden_data.mean(axis=1).dropna()
+                    try:
+                        _, avg_density = check_spectrum(avg_spectrum.index, avg_spectrum.values)
+                        hs_measured = float(wave.resource.significant_wave_height(avg_spectrum))
+                        tp_measured = float(wave.resource.peak_period(avg_spectrum))
+                        if spectrum_type == "jonswap" and not args.gamma:
+                            fit = fit_spectrum(avg_spectrum, tp_fixed=args.period)
+                    except (ValueError, RuntimeError) as e:
+                        print(f"ERROR: cannot fit the averaged spectrum: {e}")
+                        exit(1)
+                    height_value, height_source = _resolve_height(wave_type, hs_measured)
+                    if args.period is not None:
+                        period_value = float(args.period)
                     else:
-                        # Legacy DFT path: waves.method is omitted entirely.
-                        waves_block['eta_file'] = eta_file_name
-                        # nfrequencies must span the default 0.001 - 1.0 Hz eta band; the
-                        # C++ default of 1000 strides the grid and attenuates the record.
-                        waves_block['nfrequencies'] = int(eta_nfrequencies)
-
-                    ramp, ramp_type, ramp_source = _resolve_ramp(
-                        yaml_data['hydrodynamics']['waves'])
-                    if ramp > 0.0:
-                        waves_block['ramp_duration'] = ramp
-                        waves_block['ramp_type'] = ramp_type
-
-                    # No buoy fallback here: with no depth key the DFT path assumes deep
-                    # water and EtaTableWaveField falls back to the H5 water depth.
-                    depth, depth_source = _resolve_depth(yaml_data['hydrodynamics']['waves'])
-                    if depth is not None:
-                        waves_block['depth'] = depth
-
-                    yaml_data['hydrodynamics']['waves'] = waves_block
-                elif args.spectrum:
-                    # Normalize spectrum name to lowercase single char or full name
-                    spectrum_type = args.spectrum.lower()
-                    if spectrum_type in ["pm", "pierson_moskowitz"]:
-                        yaml_data['hydrodynamics']['waves']['spectrum'] = "pierson_moskowitz"
-                        # For PM, use peak period (Tp) if not overridden
-                        if args.period is None:
-                            yaml_data['hydrodynamics']['waves']['period'] = float(round(Tp.mean(), 2))
-                    elif spectrum_type in ["jonswap", "js"]:
-                        yaml_data['hydrodynamics']['waves']['spectrum'] = "jonswap"
-                        # For JONSWAP, use peak period (Tp) if not overridden
-                        if args.period is None:
-                            yaml_data['hydrodynamics']['waves']['period'] = float(round(Tp.mean(), 2))
-
-                        # Check if gamma was provided as override
-                        if args.gamma:
-                            # Use first gamma value as override
-                            yaml_data['hydrodynamics']['waves']['gamma'] = float(round(args.gamma[0], 3))
-                        else:
-                            # Calculate fitted gamma for JONSWAP
-                            # IMPORTANT: Average spectrum first, then calculate Hm0/Tp (same as plotting)
-                            avg_spectrum = all_swden_data.mean(axis=1)
-                            avg_spectrum_clean = avg_spectrum.dropna()
-
-                            if len(avg_spectrum_clean) > 0:
-                                # Use period override if provided, otherwise calculate from averaged spectrum
-                                if args.period is not None:
-                                    Tp_mean = float(args.period)
-                                else:
-                                    Tp_mean = float(wave.resource.peak_period(avg_spectrum_clean))
-
-                                # Use height override if provided, otherwise calculate from averaged spectrum
-                                if args.height is not None:
-                                    Hs_mean = float(args.height)
-                                else:
-                                    Hs_mean = float(wave.resource.significant_wave_height(avg_spectrum_clean))
-
-                                freq_array = avg_spectrum_clean.index.astype(float).values
-                                gamma_fit, error, tp_fit, hit_bound = fit_jonswap_gamma(avg_spectrum_clean, freq_array, Tp_mean, Hs_mean)
-                                yaml_data['hydrodynamics']['waves']['gamma'] = float(round(gamma_fit, 3))
-                            else:
-                                # Fallback to default gamma if no spectrum data
-                                yaml_data['hydrodynamics']['waves']['gamma'] = 3.3
+                        period_value = float(round(fit.tp if fit else tp_measured, 4))
+                    waves['height'] = float(round(height_value, 4))
+                    waves['period'] = period_value
+                    waves['spectrum'] = spectrum_type
+                    if spectrum_type == "jonswap":
+                        waves['gamma'] = fit.gamma if fit else float(args.gamma[0])
                 else:
-                    # Default spectrum for irregular waves is PM
-                    yaml_data['hydrodynamics']['waves']['spectrum'] = "pierson_moskowitz"
-                    yaml_data['hydrodynamics']['waves']['period'] = float(round(Tp.mean(), 2))
-            else:
-                # Regular waves: deterministic, so spectrum shape keys do not apply
-                for stale_key in ('spectrum', 'gamma'):
-                    if stale_key in yaml_data['hydrodynamics']['waves']:
-                        del yaml_data['hydrodynamics']['waves'][stale_key]
+                    # waves.height is crest-to-trough for a regular wave but Hs for an
+                    # irregular spectrum, so the regular case writes Hm0/sqrt(2).
+                    height_value, height_source = _resolve_height(wave_type, Hs_rep)
+                    period_value = args.period if args.period is not None else Te_rep
+                    waves['height'] = float(round(height_value, 2))
+                    waves['period'] = float(args.period if args.period is not None
+                                            else round(period_value, 2))
 
-            # Drop eta-import leftovers whenever a parametric spectrum is in use, so a
-            # previous --spectrum custom run does not keep overriding the sea state.
-            # The ramp keys stay: they are the case's own setting, not an eta leftover.
-            if args.spectrum != "custom":
-                for stale_key in ('eta_file', 'eta_file_path', 'method', 'nfrequencies'):
-                    if stale_key in yaml_data['hydrodynamics']['waves']:
-                        del yaml_data['hydrodynamics']['waves'][stale_key]
+                # Only the selected source may control the sea: explicit partitions and
+                # eta records take precedence in sea-stack over height/period/gamma.
+                stale_keys = ['partitions', 'eta_file', 'eta_file_path', 'method']
+                if previous_eta:
+                    stale_keys.append('nfrequencies')     # sized for the eta record
+                if previous_partitions:
+                    stale_keys.append('discretization')   # sized for the partitions
+                if spectrum_type != "jonswap":
+                    stale_keys.append('gamma')
+                if spectrum_type is None:
+                    stale_keys.append('spectrum')
+                for stale_key in stale_keys:
+                    if stale_key in waves:
+                        del waves[stale_key]
+
+            else:
+                # dft -> BuildFromEtaFile gives discrete components and a spatial free
+                # surface, so the GUI wireframe renders. irf -> EtaTableWaveField is a
+                # point time series: kinematics are zero and no wireframe is drawn.
+                waves_block = {'type': wave_type}
+
+                if args.eta_method == "irf":
+                    waves_block['method'] = "irf_convolution"
+                    waves_block['eta_file'] = eta_file_name
+                else:
+                    # Legacy DFT path: waves.method is omitted entirely.
+                    waves_block['eta_file'] = eta_file_name
+                    # nfrequencies must span the default 0.001 - 1.0 Hz eta band; the
+                    # C++ default of 1000 strides the grid and attenuates the record.
+                    waves_block['nfrequencies'] = int(eta_nfrequencies)
+
+                ramp, ramp_type, ramp_source = _resolve_ramp(waves)
+                if ramp > 0.0:
+                    waves_block['ramp_duration'] = ramp
+                    waves_block['ramp_type'] = ramp_type
+
+                # No buoy fallback here: with no depth key the DFT path assumes deep
+                # water and EtaTableWaveField falls back to the H5 water depth.
+                depth, depth_source = _resolve_depth(waves)
+                if depth is not None:
+                    waves_block['depth'] = depth
+
+                yaml_data['hydrodynamics']['waves'] = waves_block
 
 
             if not custom_eta:
@@ -2752,12 +2978,6 @@ def main():
             print(f"Updated wave parameters:")
             print(f"  Type: {yaml_data['hydrodynamics']['waves']['type']}")
             if custom_eta:
-                pass
-            else:
-                print(f"  Height: {yaml_data['hydrodynamics']['waves']['height']} m ({height_source})")
-
-            # Period handling - varies by spectrum type
-            if custom_eta:
                 wb = yaml_data['hydrodynamics']['waves']
                 print(f"  eta_file: {wb['eta_file']}")
                 if 'method' in wb:
@@ -2768,50 +2988,49 @@ def main():
                     print(f"  ramp: {wb['ramp_duration']} s ({wb['ramp_type']})")
                 if 'depth' in wb:
                     print(f"  depth: {wb['depth']} m")
-            elif wave_type == "irregular" and args.spectrum:
-                spectrum_type = args.spectrum.lower()
-                if spectrum_type in ["pm", "pierson_moskowitz"]:
-                    if args.period is not None:
-                        print(f"  Period: {yaml_data['hydrodynamics']['waves']['period']} s (OVERRIDE)")
-                    else:
-                        print(f"  Period: {yaml_data['hydrodynamics']['waves']['period']} s (Tp, from {Tp.mean():.4f} s)")
-                elif spectrum_type in ["jonswap", "js"]:
-                    if args.period is not None:
-                        print(f"  Period: {yaml_data['hydrodynamics']['waves']['period']} s (OVERRIDE)")
-                    else:
-                        print(f"  Period: {yaml_data['hydrodynamics']['waves']['period']} s (Tp, from {Tp.mean():.4f} s)")
-                    if 'gamma' in yaml_data['hydrodynamics']['waves']:
-                        print(f"  Spectrum: JONSWAP")
-                        gamma_source = "override" if args.gamma else "fitted"
-                        print(f"  Gamma: {yaml_data['hydrodynamics']['waves']['gamma']} ({gamma_source} peak enhancement factor)")
-            elif wave_type == "irregular":
-                # Default PM for irregular
-                print(f"  Period: {yaml_data['hydrodynamics']['waves']['period']} s (Tp, from {Tp.mean():.4f} s, default PM)")
             else:
-                # Regular waves
+                wb = yaml_data['hydrodynamics']['waves']
+                print(f"  Height: {wb['height']} m ({height_source})")
+
                 if args.period is not None:
-                    print(f"  Period: {yaml_data['hydrodynamics']['waves']['period']} s (OVERRIDE)")
+                    period_source = "OVERRIDE"
+                elif wave_type != "irregular":
+                    period_source = f"from {Te_rep:.4f} s"
+                elif fit:
+                    period_source = f"fitted Tp; measured peak {tp_measured:.4f} s"
                 else:
-                    print(f"  Period: {yaml_data['hydrodynamics']['waves']['period']} s (from {Te_rep:.4f} s)")
+                    period_source = "Tp of the averaged spectrum"
+                print(f"  Period: {wb['period']} s ({period_source})")
 
-            if 'spectrum' in yaml_data['hydrodynamics']['waves']:
-                print(f"  Spectrum: {yaml_data['hydrodynamics']['waves']['spectrum']}")
-            if not custom_eta:
-                if 'depth' in yaml_data['hydrodynamics']['waves']:
-                    print(f"  Depth: {yaml_data['hydrodynamics']['waves']['depth']} m ({depth_source})")
+                if spectrum_type:
+                    print(f"  Spectrum: {spectrum_type}")
+                if spectrum_type == "jonswap":
+                    gamma_source = "fitted" if fit else "override"
+                    print(f"  Gamma: {wb['gamma']} ({gamma_source} peak enhancement factor)")
+                if wave_type == "irregular":
+                    if args.height is None and args.significant_height is None \
+                            and abs(Hs_rep - hs_measured) > 0.005:
+                        print(f"  NOTE: Hs is that of the averaged spectrum ({hs_measured:.3f} m), which "
+                              f"keeps the mean energy; the mean of per-record Hm0 is {Hs_rep:.3f} m.")
+                    if fit:
+                        print(f"  JONSWAP fit: {fit_summary(fit)}")
+                        print_fit_notes(fit)
+                    elif count_peaks(avg_density) > 1:
+                        print("  WARNING: the averaged spectrum has more than one distinct peak; one "
+                              "spectrum may not represent it. Consider --partitions.")
+                if 'depth' in wb:
+                    print(f"  Depth: {wb['depth']} m ({depth_source})")
                 if args.seed is not None:
-                    print(f"  Seed: {yaml_data['hydrodynamics']['waves']['seed']}")
+                    print(f"  Seed: {wb['seed']}")
                 if args.ramp_time is not None:
-                    print(f"  Ramp: {yaml_data['hydrodynamics']['waves']['ramp_duration']} s (cosine)")
-
-            # with open(yaml_file_path, 'w') as f:
-            #     yaml.dump(yaml_data, f, default_flow_style=False, sort_keys=False)
+                    print(f"  Ramp: {wb['ramp_duration']} s (cosine)")
 
             _dump_hydro_yaml(yaml_data, yaml_file_path)
 
             print(f"\nYAML file updated successfully!")
         else:
             print("ERROR: 'hydrodynamics.waves' section not found in YAML file")
+            exit(1)
     elif not wave_partitions and not skip_yaml_update:
         # Trying to update but file not found
         print(f"ERROR: YAML file not found at {yaml_file_path}")
@@ -3054,7 +3273,7 @@ def main():
                 tp = float(wave.resource.peak_period(spectrum_series))
 
                 # Use override values if provided
-                hm0_plot = float(args.height) if args.height is not None else hm0
+                hm0_plot = _resolve_height("irregular", hm0)[0]
                 tp_plot = float(args.period) if args.period is not None else tp
 
                 freq = spectrum.index.astype(float).values
@@ -3081,10 +3300,10 @@ def main():
                     linestyle='--'
                 )
 
-                error = float(np.sum((spectrum.values - pm_spec) ** 2))
+                error = shape_error(freq, spectrum.values, tp_plot, 1.0)
                 print(f"\n{label}")
                 print(f"Hm0={hm0:.2f} m  |  Te={te:.2f} s  |  Tp={tp:.2f} s")
-                print(f"Pierson-Moskowitz: Error={error:.6e}")
+                print(f"Pierson-Moskowitz: rel. error {error:.1%}")
 
             mode_name = "Measurement" if extract_single else "Daily Average"
             if multi:
@@ -3139,7 +3358,7 @@ def main():
                         te = float(wave.resource.energy_period(month_avg_series))
                         tp = float(wave.resource.peak_period(month_avg_series))
 
-                        hm0_plot = float(args.height) if args.height is not None else hm0
+                        hm0_plot = _resolve_height("irregular", hm0)[0]
                         tp_plot = float(args.period) if args.period is not None else tp
 
                         freq = month_avg.index.astype(float).values
@@ -3152,8 +3371,8 @@ def main():
                         plt.plot(freq, pm_spec, label=f"{label} PM",
                                  linewidth=2.0, color=colors[idx], alpha=0.75, linestyle='--')
 
-                        error = float(np.sum((month_avg.values - pm_spec) ** 2))
-                        print(f"{label} {plot_year}: Hm0={hm0:6.2f} m | Te={te:6.2f} s | Tp={tp:6.2f} s | Error={error:.6e}")
+                        error = shape_error(freq, month_avg.values, tp_plot, 1.0)
+                        print(f"{label} {plot_year}: Hm0={hm0:6.2f} m | Te={te:6.2f} s | Tp={tp:6.2f} s | rel. error {error:.1%}")
                         plotted_any = True
 
                     if plotted_any:
@@ -3205,11 +3424,11 @@ def main():
                             tp = wave.resource.peak_period(month_avg_series)
 
                             # Use override values if provided
-                            hm0_plot = args.height if args.height is not None else hm0
+                            hm0_plot = _resolve_height("irregular", float(hm0))[0]
                             tp_plot = args.period if args.period is not None else tp
 
                             print(f"{month_names[month_num-1]} {plot_year}: Hm0={hm0:.2f} m  |  Te={te:.2f} s  |  Tp={tp:.2f} s")
-                            if args.height is not None or args.period is not None:
+                            if hm0_plot != float(hm0) or args.period is not None:
                                 print(f"  (Using overrides: Hm0={hm0_plot} m, Tp={tp_plot} s)")
 
                             # Plot measured vs PM
@@ -3290,11 +3509,11 @@ def main():
                             tp = wave.resource.peak_period(month_avg_series)
 
                             # Use override values if provided
-                            hm0_plot = args.height if args.height is not None else hm0
+                            hm0_plot = _resolve_height("irregular", float(hm0))[0]
                             tp_plot = args.period if args.period is not None else tp
 
                             print(f"{month_names[month-1]:>3}: Hm0={hm0:6.2f} m  |  Te={te:6.2f} s  |  Tp={tp:6.2f} s")
-                            if args.height is not None or args.period is not None:
+                            if hm0_plot != float(hm0) or args.period is not None:
                                 print(f"       (Using overrides: Hm0={hm0_plot} m, Tp={tp_plot} s)")
 
                             # Plot measured spectrum
@@ -3368,11 +3587,11 @@ def main():
                         tp = wave.resource.peak_period(year_avg_series)
 
                         # Use override values if provided
-                        hm0_plot = args.height if args.height is not None else hm0
+                        hm0_plot = _resolve_height("irregular", float(hm0))[0]
                         tp_plot = args.period if args.period is not None else tp
 
                         print(f"Year {year}: Hm0={hm0:6.2f} m  |  Te={te:6.2f} s  |  Tp={tp:6.2f} s")
-                        if args.height is not None or args.period is not None:
+                        if hm0_plot != float(hm0) or args.period is not None:
                             print(f"  (Using overrides: Hm0={hm0_plot} m, Tp={tp_plot} s)")
 
                         all_year_avg_spectra.append(year_avg_spectrum)
@@ -3409,11 +3628,11 @@ def main():
                     tp_overall = wave.resource.peak_period(overall_avg_series)
 
                     # Use override values if provided
-                    hm0_overall_plot = args.height if args.height is not None else hm0_overall
+                    hm0_overall_plot = _resolve_height("irregular", float(hm0_overall))[0]
                     tp_overall_plot = args.period if args.period is not None else tp_overall
 
                     print(f"Overall: Hm0={hm0_overall:6.2f} m  |  Te={te_overall:6.2f} s  |  Tp={tp_overall:6.2f} s")
-                    if args.height is not None or args.period is not None:
+                    if hm0_overall_plot != float(hm0_overall) or args.period is not None:
                         print(f"  (Using overrides: Hm0={hm0_overall_plot} m, Tp={tp_overall_plot} s)")
 
                     plt.plot(
@@ -3470,13 +3689,12 @@ def main():
                 tp = float(wave.resource.peak_period(spectrum_series))
 
                 # Use override values if provided
-                hm0_plot = float(args.height) if args.height is not None else hm0
+                hm0_plot = _resolve_height("irregular", hm0)[0]
                 tp_plot = float(args.period) if args.period is not None else tp
 
                 # Fit JONSWAP gamma (and refine Tp, since the measured peak bin is noisy)
                 freq = spectrum.index.astype(float).values
-                gamma_fit, error, tp_fit, hit_bound = fit_jonswap_gamma(
-                    spectrum_series, freq, tp_plot, hm0_plot)
+                fit = fit_spectrum(spectrum_series, tp_fixed=args.period)
 
                 measured_label = f"{label} (measured)" if multi else "Measured"
                 plt.plot(
@@ -3489,10 +3707,10 @@ def main():
                 )
 
                 # Generate fitted JONSWAP spectrum
-                js_spectrum = jonswap_spectrum_custom(freq, tp_fit, hm0_plot, gamma=gamma_fit)
+                js_spectrum = jonswap_spectrum(freq, hm0_plot, fit.tp, gamma=fit.gamma)
 
-                js_label = (f"{label} JONSWAP (γ={gamma_fit:.3f}, Tp={tp_fit:.2f} s)" if multi
-                            else f"JONSWAP fit (γ={gamma_fit:.3f}, Tp={tp_fit:.2f} s)")
+                js_label = (f"{label} JONSWAP (γ={fit.gamma:.3f}, Tp={fit.tp:.2f} s)" if multi
+                            else f"JONSWAP fit (γ={fit.gamma:.3f}, Tp={fit.tp:.2f} s)")
                 plt.plot(
                     freq,
                     js_spectrum,
@@ -3505,43 +3723,32 @@ def main():
 
                 print(f"\n{label}")
                 print(f"Hm0={hm0:.2f} m  |  Te={te:.2f} s  |  Tp={tp:.2f} s")
-                print(f"Fitted JONSWAP: gamma={gamma_fit:.3f}, Tp={tp_fit:.2f} s (measured {tp_plot:.2f} s), Error={error:.6e}")
-                if hit_bound:
-                    print(f"  NOTE: gamma is pinned at the {GAMMA_MIN}-{GAMMA_MAX} bound. The measured")
-                    print(f"        spectrum is likely broad or multi-peaked (swell + wind sea), which a")
-                    print(f"        single-peak JONSWAP cannot represent. Check Te vs Tp: Te > Tp usually")
-                    print(f"        indicates a second low-frequency peak.")
+                print(f"Fitted JONSWAP: gamma={fit.gamma:.3f}, Tp={fit.tp:.2f} s (measured {tp:.2f} s), "
+                      f"{fit_summary(fit)}")
+                print_fit_notes(fit)
 
                 # Manual gamma overlays, drawn at the measured Hm0/Tp (or the overrides)
                 if args.gamma:
                     gamma_colors = ['lime', 'orange', 'purple', 'brown', 'pink', 'gray', 'olive', 'cyan']
                     gamma_linestyles = [':', '-.', '--', '-']
                     for g_idx, gamma_val in enumerate(args.gamma):
-                        gamma_val = float(gamma_val)
-                        if gamma_val < GAMMA_MIN:
-                            print(f"  ERROR: gamma={gamma_val:.3f} < {GAMMA_MIN} - outside valid range (skipping)")
-                            continue
+                        js_manual = jonswap_spectrum(freq, hm0_plot, tp_plot, gamma=gamma_val)
 
-                        js_manual = jonswap_spectrum_custom(freq, tp_plot, hm0_plot, gamma=gamma_val)
-                        if np.any(np.isnan(js_manual)) or np.any(np.isinf(js_manual)):
-                            print(f"  WARNING: gamma={gamma_val:.3f} produced NaN/inf values")
-                            continue
-
-                        error_vs_fitted = float(np.sum((js_spectrum - js_manual) ** 2))
-                        error_vs_measured = float(np.sum((spectrum.values - js_manual) ** 2))
+                        error_vs_fitted = relative_spectral_error(js_manual, js_spectrum, freq)
+                        error_vs_measured = shape_error(freq, spectrum.values, tp_plot, gamma_val)
                         manual_label = (f"{label} manual γ={gamma_val:.3f}" if multi
                                         else f"Manual γ={gamma_val:.3f}")
                         plt.plot(
                             freq,
                             js_manual,
-                            label=f"{manual_label} (err={error_vs_measured:.2e})",
+                            label=f"{manual_label} (err={error_vs_measured:.1%})",
                             linewidth=1.6,
                             color=gamma_colors[g_idx % len(gamma_colors)],
                             alpha=0.9,
                             linestyle=gamma_linestyles[g_idx % len(gamma_linestyles)]
                         )
-                        print(f"  Manual gamma={gamma_val:.3f}: Error vs measured = {error_vs_measured:.6e}, "
-                              f"vs fitted = {error_vs_fitted:.6e}")
+                        print(f"  Manual gamma={gamma_val:.3f}: rel. error vs measured = "
+                              f"{error_vs_measured:.1%}, vs fitted = {error_vs_fitted:.1%}")
 
             mode_name = "Measurement" if extract_single else "Daily Average"
             if multi:
@@ -3596,24 +3803,23 @@ def main():
                         te = float(wave.resource.energy_period(month_avg_series))
                         tp = float(wave.resource.peak_period(month_avg_series))
 
-                        hm0_plot = float(args.height) if args.height is not None else hm0
-                        tp_plot = float(args.period) if args.period is not None else tp
+                        hm0_plot = _resolve_height("irregular", hm0)[0]
 
                         freq = month_avg.index.astype(float).values
-                        gamma_fit, error, tp_fit, hit_bound = fit_jonswap_gamma(
-                            month_avg_series, freq, tp_plot, hm0_plot)
+                        fit = fit_spectrum(month_avg_series, tp_fixed=args.period)
 
                         label = month_names[month_num-1]
                         plt.plot(freq, month_avg.values, label=f"{label} (measured)",
                                  linewidth=2.5, color=colors[idx], alpha=0.9)
 
-                        js_spectrum = jonswap_spectrum_custom(freq, tp_fit, hm0_plot, gamma=gamma_fit)
+                        js_spectrum = jonswap_spectrum(freq, hm0_plot, fit.tp, gamma=fit.gamma)
                         plt.plot(freq, js_spectrum,
-                                 label=f"{label} JONSWAP (γ={gamma_fit:.3f})",
+                                 label=f"{label} JONSWAP (γ={fit.gamma:.3f})",
                                  linewidth=2.0, color=colors[idx], alpha=0.75, linestyle='--')
 
                         print(f"{label} {plot_year}: Hm0={hm0:6.2f} m | Te={te:6.2f} s | Tp={tp:6.2f} s | "
-                              f"gamma={gamma_fit:.3f} | Tp_fit={tp_fit:6.2f} s | Error={error:.6e}")
+                              f"gamma={fit.gamma:.3f} | Tp_fit={fit.tp:6.2f} s | {fit_summary(fit)}")
+                        print_fit_notes(fit)
                         plotted_any = True
 
                     if plotted_any:
@@ -3666,10 +3872,12 @@ def main():
 
                             print(f"{month_names[month_num-1]} {plot_year}: Hm0={hm0:.2f} m  |  Te={te:.2f} s  |  Tp={tp:.2f} s")
 
-                            # Fit JONSWAP gamma to MEASURED spectrum (NOT using overrides)
+                            # Fit JONSWAP gamma and Tp to the measured spectrum
                             freq = month_avg.index.astype(float).values
-                            gamma_fit, error, tp_fit, hit_bound = fit_jonswap_gamma(month_avg_series, freq, tp, hm0)
-                            print(f"Fitted JONSWAP: gamma={gamma_fit:.3f}  |  Tp={tp_fit:.2f} s  |  Error={error:.6e}")
+                            hm0_plot = _resolve_height("irregular", hm0)[0]
+                            fit = fit_spectrum(month_avg_series, tp_fixed=args.period)
+                            print(f"Fitted JONSWAP: gamma={fit.gamma:.3f}  |  Tp={fit.tp:.2f} s  |  {fit_summary(fit)}")
+                            print_fit_notes(fit)
 
                             # Plot measured vs JONSWAP
                             plt.figure(figsize=(12, 6))
@@ -3684,12 +3892,12 @@ def main():
                             )
 
                             # Generate fitted JONSWAP spectrum using MEASURED frequency grid
-                            js_spectrum = jonswap_spectrum_custom(freq, tp, hm0, gamma=gamma_fit)
+                            js_spectrum = jonswap_spectrum(freq, hm0_plot, fit.tp, gamma=fit.gamma)
 
                             plt.plot(
                                 freq,
                                 js_spectrum,
-                                label=f"{month_names[month_num-1]} (JONSWAP fit, γ={gamma_fit:.3f})",
+                                label=f"{month_names[month_num-1]} (JONSWAP fit, γ={fit.gamma:.3f})",
                                 linewidth=2.8,
                                 color='coral',
                                 alpha=0.9,
@@ -3699,51 +3907,30 @@ def main():
                             # Plot manual gammas if provided (support multiple)
                             # These use override values if provided, otherwise measured values
                             if args.gamma:
-                                hm0_manual = float(args.height) if args.height is not None else hm0
                                 tp_manual = float(args.period) if args.period is not None else tp
-                                print(f"  Manual gamma: Using Hm0={hm0_manual:.3f} m, Tp={tp_manual:.3f} s (from {'override' if args.height is not None else 'measured data'})")
+                                print(f"  Manual gamma: Using Hm0={hm0_plot:.3f} m, Tp={tp_manual:.3f} s")
                                 gamma_colors = ['lime', 'orange', 'purple', 'brown', 'pink', 'gray', 'olive', 'cyan']
                                 gamma_linestyles = [':', '-.', '--', '-', ':', '-.', '--', '-']
                                 print(f"\nManual gamma vs fitted comparison ({month_names[month_num-1]}):")
-                                print(f"DEBUG: args.gamma = {args.gamma}, type = {type(args.gamma)}")
 
                                 for idx, gamma_val in enumerate(args.gamma):
-                                    print(f"DEBUG: Processing gamma_val = {gamma_val}, type = {type(gamma_val)}")
-                                    if isinstance(gamma_val, list):
-                                        continue
-                                    gamma_val = float(gamma_val)
+                                    js_manual = jonswap_spectrum(freq, hm0_plot, tp_manual, gamma=gamma_val)
+                                    error_vs_fitted = relative_spectral_error(js_manual, js_spectrum, freq)
+                                    error_vs_measured = shape_error(freq, month_avg.values, tp_manual, gamma_val)
 
-                                    # JONSWAP constrained to gamma >= GAMMA_MIN for physical validity
-                                    if gamma_val < GAMMA_MIN:
-                                        print(f"  ERROR: gamma={gamma_val:.3f} < {GAMMA_MIN} - outside valid range (skipping)")
-                                        continue
+                                    color = gamma_colors[idx % len(gamma_colors)]
+                                    linestyle = gamma_linestyles[idx % len(gamma_linestyles)]
 
-                                    try:
-                                        js_manual = jonswap_spectrum_custom(freq, tp_manual, hm0_manual, gamma=gamma_val)
-                                        # Check for NaN or inf values
-                                        if np.any(np.isnan(js_manual)) or np.any(np.isinf(js_manual)):
-                                            print(f"  WARNING: γ={gamma_val:.3f} produced NaN/inf values")
-                                            continue
-                                        error_vs_fitted = np.sum((js_spectrum - js_manual) ** 2)
-                                        error_vs_measured = np.sum((month_avg.values - js_manual) ** 2)
-
-                                        color = gamma_colors[idx % len(gamma_colors)]
-                                        linestyle = gamma_linestyles[idx % len(gamma_linestyles)]
-
-                                        plt.plot(
-                                            freq,
-                                            js_manual,
-                                            label=f"{month_names[month_num-1]} (manual γ={gamma_val:.3f}, err={error_vs_fitted:.2e})",
-                                            linewidth=1.8,
-                                            color=color,
-                                            alpha=0.95,
-                                            linestyle=linestyle
-                                        )
-                                        print(f"  Manual γ={gamma_val:.3f}: Error vs fitted = {error_vs_fitted:.6e}, Error vs measured = {error_vs_measured:.6e}")
-                                    except Exception as e:
-                                        print(f"  ERROR with γ={gamma_val:.3f}: {e}")
-                                        import traceback
-                                        traceback.print_exc()
+                                    plt.plot(
+                                        freq,
+                                        js_manual,
+                                        label=f"{month_names[month_num-1]} (manual γ={gamma_val:.3f}, err={error_vs_measured:.1%})",
+                                        linewidth=1.8,
+                                        color=color,
+                                        alpha=0.95,
+                                        linestyle=linestyle
+                                    )
+                                    print(f"  Manual γ={gamma_val:.3f}: rel. error vs fitted = {error_vs_fitted:.1%}, vs measured = {error_vs_measured:.1%}")
 
                             plt.xlabel("Frequency [Hz]", fontsize=12)
                             plt.ylabel("Spectral Density [m²/Hz]", fontsize=12)
@@ -3803,15 +3990,16 @@ def main():
                             tp = float(wave.resource.peak_period(month_avg_series))
 
                             # Use override values if provided
-                            hm0_plot = float(args.height) if args.height is not None else hm0
+                            hm0_plot = _resolve_height("irregular", hm0)[0]
                             tp_plot = float(args.period) if args.period is not None else tp
 
                             # Fit JONSWAP gamma (peak enhancement)
                             freq = month_avg.index.astype(float).values
-                            gamma_fit, error, tp_fit, hit_bound = fit_jonswap_gamma(month_avg_series, freq, tp_plot, hm0_plot)
+                            fit = fit_spectrum(month_avg_series, tp_fixed=args.period)
 
-                            print(f"{month_names[month-1]:>3}: Hm0={hm0:6.2f} m  |  Te={te:6.2f} s  |  Tp={tp:6.2f} s | gamma={gamma_fit:.3f} | Tp_fit={tp_fit:6.2f} s | Error={error:.6e}")
-                            if args.height is not None or args.period is not None:
+                            print(f"{month_names[month-1]:>3}: Hm0={hm0:6.2f} m  |  Te={te:6.2f} s  |  Tp={tp:6.2f} s | gamma={fit.gamma:.3f} | Tp_fit={fit.tp:6.2f} s | {fit_summary(fit)}")
+                            print_fit_notes(fit, indent="       ")
+                            if hm0_plot != hm0 or tp_plot != tp:
                                 print(f"       (Using overrides: Hm0={hm0_plot} m, Tp={tp_plot} s)")
 
                             # Plot measured spectrum
@@ -3825,12 +4013,12 @@ def main():
                             )
 
                             # Generate and plot fitted JONSWAP spectrum
-                            js_spectrum = jonswap_spectrum_custom(freq, tp_plot, hm0_plot, gamma=gamma_fit)
+                            js_spectrum = jonswap_spectrum(freq, hm0_plot, fit.tp, gamma=fit.gamma)
 
                             plt.plot(
                                 freq,
                                 js_spectrum,
-                                label=f"{month_names[month-1]} (γ={gamma_fit:.3f})",
+                                label=f"{month_names[month-1]} (γ={fit.gamma:.3f})",
                                 linewidth=1.5,
                                 color=colors[idx],
                                 alpha=0.5,
@@ -3882,11 +4070,13 @@ def main():
                             te = float(wave.resource.energy_period(year_avg_series))
                             tp = float(wave.resource.peak_period(year_avg_series))
 
-                            # Fit JONSWAP gamma to MEASURED spectrum (NOT using overrides)
+                            # Fit JONSWAP gamma and Tp to the measured spectrum
                             freq = year_avg.index.astype(float).values
-                            gamma_fit, error, tp_fit, hit_bound = fit_jonswap_gamma(year_avg_series, freq, tp, hm0)
+                            hm0_plot = _resolve_height("irregular", hm0)[0]
+                            fit = fit_spectrum(year_avg_series, tp_fixed=args.period)
 
-                            print(f"Year {year}: Hm0={hm0:6.2f} m  |  Te={te:6.2f} s  |  Tp={tp:6.2f} s | gamma={gamma_fit:.3f} | Tp_fit={tp_fit:6.2f} s | Error={error:.6e}")
+                            print(f"Year {year}: Hm0={hm0:6.2f} m  |  Te={te:6.2f} s  |  Tp={tp:6.2f} s | gamma={fit.gamma:.3f} | Tp_fit={fit.tp:6.2f} s | {fit_summary(fit)}")
+                            print_fit_notes(fit)
 
                             # Plot measured spectrum
                             plt.plot(
@@ -3898,12 +4088,12 @@ def main():
                                 alpha=0.9
                             )
 
-                            # Generate and plot fitted JONSWAP spectrum using MEASURED Hm0/Tp
-                            js_spectrum = jonswap_spectrum_custom(freq, tp, hm0, gamma=gamma_fit)
+                            # Generate and plot fitted JONSWAP spectrum
+                            js_spectrum = jonswap_spectrum(freq, hm0_plot, fit.tp, gamma=fit.gamma)
                             plt.plot(
                                 freq,
                                 js_spectrum,
-                                label=f"Year {year} (γ={gamma_fit:.3f}, fitted)",
+                                label=f"Year {year} (γ={fit.gamma:.3f}, fitted)",
                                 linewidth=2.0,
                                 color=colors[idx],
                                 alpha=0.6,
@@ -3913,32 +4103,23 @@ def main():
                             # Plot manual gammas for each year if provided (support multiple)
                             # These use override values if provided, otherwise measured values
                             if args.gamma:
-                                hm0_manual = float(args.height) if args.height is not None else hm0
                                 tp_manual = float(args.period) if args.period is not None else tp
-                                print(f"  Year {year} manual gamma: Using Hm0={hm0_manual:.3f} m, Tp={tp_manual:.3f} s (from {'override' if args.height is not None else 'measured data'})")
+                                print(f"  Year {year} manual gamma: Using Hm0={hm0_plot:.3f} m, Tp={tp_manual:.3f} s")
                                 gamma_linestyles = ['-', '-.']
                                 for g_idx, gamma_val in enumerate(args.gamma):
-                                    gamma_val = float(gamma_val)
-
-                                    # JONSWAP constrained to gamma >= GAMMA_MIN for physical validity
-                                    if gamma_val < GAMMA_MIN:
-                                        print(f"  WARNING: gamma={gamma_val:.3f} < {GAMMA_MIN} - outside valid range (skipping)")
-                                        continue
-
-                                    js_manual = jonswap_spectrum_custom(freq, tp_manual, hm0_manual, gamma=gamma_val)
-                                    # Calculate error vs fitted spectrum
-                                    error_vs_fitted = np.sum((js_spectrum - js_manual) ** 2)
+                                    js_manual = jonswap_spectrum(freq, hm0_plot, tp_manual, gamma=gamma_val)
+                                    error_vs_fitted = relative_spectral_error(js_manual, js_spectrum, freq)
                                     linestyle = gamma_linestyles[g_idx % len(gamma_linestyles)]
                                     plt.plot(
                                         freq,
                                         js_manual,
-                                        label=f"Year {year} (manual γ={gamma_val:.3f}, err={error_vs_fitted:.2e})",
+                                        label=f"Year {year} (manual γ={gamma_val:.3f}, err={error_vs_fitted:.1%})",
                                         linewidth=1.2,
                                         color=colors[idx],
                                         alpha=0.7,
                                         linestyle=linestyle
                                     )
-                                    print(f"  Manual γ={gamma_val:.3f}: Error vs fitted = {error_vs_fitted:.6e}")
+                                    print(f"  Manual γ={gamma_val:.3f}: rel. error vs fitted = {error_vs_fitted:.1%}")
 
                 if len(all_year_avg_spectra_js) > 1:
                     overall_avg_spectrum_js = pd.concat(all_year_avg_spectra_js, axis=1).mean(axis=1)
@@ -3948,11 +4129,12 @@ def main():
                     te_overall = float(wave.resource.energy_period(overall_avg_series_js))
                     tp_overall = float(wave.resource.peak_period(overall_avg_series_js))
 
-                    # Fit to MEASURED overall spectrum (NOT using overrides)
                     freq = overall_avg_spectrum_js.index.astype(float).values
-                    gamma_fit, error, tp_fit, hit_bound = fit_jonswap_gamma(overall_avg_series_js, freq, tp_overall, hm0_overall)
+                    hm0_overall_plot = _resolve_height("irregular", hm0_overall)[0]
+                    fit = fit_spectrum(overall_avg_series_js, tp_fixed=args.period)
 
-                    print(f"Overall: Hm0={hm0_overall:6.2f} m  |  Te={te_overall:6.2f} s  |  Tp={tp_overall:6.2f} s | gamma={gamma_fit:.3f} | Tp_fit={tp_fit:6.2f} s | Error={error:.6e}")
+                    print(f"Overall: Hm0={hm0_overall:6.2f} m  |  Te={te_overall:6.2f} s  |  Tp={tp_overall:6.2f} s | gamma={fit.gamma:.3f} | Tp_fit={fit.tp:6.2f} s | {fit_summary(fit)}")
+                    print_fit_notes(fit)
 
                     plt.plot(
                         freq,
@@ -3964,11 +4146,11 @@ def main():
                         alpha=0.9
                     )
 
-                    # JONSWAP for overall average using MEASURED Hm0/Tp
-                    js_overall = jonswap_spectrum_custom(freq, tp_overall, hm0_overall, gamma=gamma_fit)
+                    # JONSWAP for overall average
+                    js_overall = jonswap_spectrum(freq, hm0_overall_plot, fit.tp, gamma=fit.gamma)
 
                     # Check peak frequency of fitted spectrum
-                    fp_overall = 1.0 / tp_overall
+                    fp_overall = 1.0 / fit.tp
                     peak_idx_fit = np.argmax(js_overall)
                     peak_freq_fit = freq[peak_idx_fit]
                     peak_height_fit = js_overall[peak_idx_fit]
@@ -3976,67 +4158,45 @@ def main():
                     plt.plot(
                         freq,
                         js_overall,
-                        label=f"Overall Average (γ={gamma_fit:.3f}, fitted)",
+                        label=f"Overall Average (γ={fit.gamma:.3f}, fitted)",
                         linewidth=2,
                         linestyle="--",
                         color="black",
                         alpha=0.5
                     )
-                    print(f"  Fitted γ={gamma_fit:.3f}: Peak at f={peak_freq_fit:.6f} Hz (expect {fp_overall:.6f}), height={peak_height_fit:.4f} m²/Hz")
+                    print(f"  Fitted γ={fit.gamma:.3f}: Peak at f={peak_freq_fit:.6f} Hz (expect {fp_overall:.6f}), height={peak_height_fit:.4f} m²/Hz")
 
                     # Plot manual gammas if provided (support multiple)
                     # These use override values if provided, otherwise measured values
                     if args.gamma:
-                        hm0_manual = float(args.height) if args.height is not None else hm0_overall
                         tp_manual = float(args.period) if args.period is not None else tp_overall
                         gamma_colors = ['green', 'blue', 'red', 'purple', 'orange', 'brown', 'pink', 'gray']
                         gamma_linestyles = [':', '-.', '--', '-', ':', '-.', '--', '-']
                         fp_expected = 1.0 / tp_manual
                         print(f"\nManual gamma vs fitted comparison (overall):")
-                        print(f"  Using Hm0={hm0_manual:.3f} m, Tp={tp_manual:.3f} s (from {'override' if args.height is not None else 'measured data'})")
+                        print(f"  Using Hm0={hm0_overall_plot:.3f} m, Tp={tp_manual:.3f} s")
                         print(f"  Expected peak frequency: fp = 1/{tp_manual:.3f} = {fp_expected:.6f} Hz")
-                        print(f"DEBUG: args.gamma = {args.gamma}, type = {type(args.gamma)}")
                         for idx, gamma_val in enumerate(args.gamma):
-                            print(f"DEBUG: Processing gamma_val = {gamma_val}, type = {type(gamma_val)}")
-                            if isinstance(gamma_val, list):
-                                continue
-                            gamma_val = float(gamma_val)
+                            js_manual = jonswap_spectrum(freq, hm0_overall_plot, tp_manual, gamma=gamma_val)
+                            error_vs_fitted = relative_spectral_error(js_manual, js_overall, freq)
 
-                            # JONSWAP constrained to gamma >= GAMMA_MIN for physical validity
-                            if gamma_val < GAMMA_MIN:
-                                print(f"  ERROR: gamma={gamma_val:.3f} < {GAMMA_MIN} - outside valid range (skipping)")
-                                continue
+                            # Find the peak frequency of this spectrum
+                            peak_idx = np.argmax(js_manual)
+                            peak_freq = freq[peak_idx]
+                            peak_height = js_manual[peak_idx]
 
-                            try:
-                                js_manual = jonswap_spectrum_custom(freq, tp_manual, hm0_manual, gamma=gamma_val)
-                                # Check for NaN or inf values
-                                if np.any(np.isnan(js_manual)) or np.any(np.isinf(js_manual)):
-                                    print(f"  WARNING: γ={gamma_val:.3f} produced NaN/inf values")
-                                    continue
-                                error_vs_fitted = np.sum((js_overall - js_manual) ** 2)
-
-                                # Find the peak frequency of this spectrum
-                                peak_idx = np.argmax(js_manual)
-                                peak_freq = freq[peak_idx]
-                                peak_height = js_manual[peak_idx]
-
-                                color = gamma_colors[idx % len(gamma_colors)]
-                                linestyle = gamma_linestyles[idx % len(gamma_linestyles)]
-                                plt.plot(
-                                    freq,
-                                    js_manual,
-                                    label=f"Overall Average (manual γ={gamma_val:.3f}, err={error_vs_fitted:.2e})",
-                                    linewidth=2,
-                                    linestyle=linestyle,
-                                    color=color,
-                                    alpha=0.5
-                                )
-                                print(f"  γ={gamma_val:.3f}: Peak at f={peak_freq:.6f} Hz (expect {fp_expected:.6f}), height={peak_height:.4f} m²/Hz, error={error_vs_fitted:.6e}")
-                                print(f"  Manual γ={gamma_val:.3f}: Error vs fitted = {error_vs_fitted:.6e}")
-                            except Exception as e:
-                                print(f"  ERROR with γ={gamma_val:.3f}: {e}")
-                                import traceback
-                                traceback.print_exc()
+                            color = gamma_colors[idx % len(gamma_colors)]
+                            linestyle = gamma_linestyles[idx % len(gamma_linestyles)]
+                            plt.plot(
+                                freq,
+                                js_manual,
+                                label=f"Overall Average (manual γ={gamma_val:.3f}, err={error_vs_fitted:.1%})",
+                                linewidth=2,
+                                linestyle=linestyle,
+                                color=color,
+                                alpha=0.5
+                            )
+                            print(f"  γ={gamma_val:.3f}: Peak at f={peak_freq:.6f} Hz (expect {fp_expected:.6f}), height={peak_height:.4f} m²/Hz, rel. error vs fitted={error_vs_fitted:.1%}")
 
                 plt.xlabel("Frequency [Hz]", fontsize=12)
                 plt.ylabel("Spectral Density [m²/Hz]", fontsize=12)
@@ -4357,9 +4517,12 @@ def main():
             plt.show()
             plt.close()
             print("Directional spectrum plot displayed")
-        elif selected_years:
-            # Use the first selected year for directional spectrum
-            dir_year = selected_years[0]
+        else:
+            try:
+                dir_year = directional_year(None, extract_targets, selected_years)
+            except ValueError as e:
+                print(f"ERROR: {e}")
+                exit(1)
             plot_type = args.plot_wavedirection  # elevation, energy, or spread
             print(f"\nFetching directional wave data for year {dir_year}...")
 
@@ -4384,35 +4547,16 @@ def main():
                         if extract_targets and len(dir_data_clean.date) > 0:
                             dir_dates = pd.DatetimeIndex(dir_data_clean.date.values)
                             labels = [t['label'] for t in extract_targets]
-                            if extract_single:
-                                mask = np.zeros(len(dir_dates), dtype=bool)
-                                for target in extract_targets:
-                                    if target['kind'] == 'range':
-                                        mask |= ((dir_dates >= target['timestamp']) &
-                                                 (dir_dates <= target['end']))
-                                        continue
-                                    ts = target['timestamp']
-                                    nearest = dir_dates[np.argmin(np.abs(dir_dates - ts))]
-                                    diff = abs((nearest - ts).total_seconds())
-                                    if diff < 3600:
-                                        mask |= (dir_dates == nearest)
-                                        print(f"  Directional record at {nearest:%Y-%m-%d %H:%M} "
-                                              f"({diff/60:.0f} min from requested {ts:%Y-%m-%d %H:%M})")
-                                    else:
-                                        print(f"  WARNING: no directional record within 1 h of "
-                                              f"{ts:%Y-%m-%d %H:%M}")
-                            else:
-                                target_days = {t['timestamp'].normalize() for t in extract_targets}
-                                mask = dir_dates.normalize().isin(target_days)
-
-                            if mask.any():
-                                dir_data_clean = dir_data_clean.isel(date=np.flatnonzero(mask))
-                                period_label = labels[0] if len(labels) == 1 else \
-                                    f"{len(labels)} selections ({labels[0]} ... {labels[-1]})"
-                                print(f"Averaging {int(mask.sum())} directional records for {period_label}...")
-                            else:
-                                print(f"WARNING: no directional data for the requested date(s); "
-                                      f"falling back to the {dir_year} average.")
+                            try:
+                                mask = select_directional_records(dir_dates, extract_targets)
+                            except ValueError as e:
+                                print(f"ERROR: {e}")
+                                exit(1)
+                            dir_data_clean = dir_data_clean.isel(date=np.flatnonzero(mask))
+                            period_label = labels[0] if len(labels) == 1 else \
+                                f"{len(labels)} selections ({labels[0]} ... {labels[-1]})"
+                            print(f"Averaging {int(mask.sum())} directional records for {period_label}...")
+                            print(f"  Records used: {describe_times(dir_dates[mask])}")
                         else:
                             print(f"Averaging directional spectrum across year {dir_year}...")
 
@@ -4495,8 +4639,6 @@ def main():
                             print(f"Directional spectrum plot displayed")
             except Exception as e:
                 print(f"Error plotting directional spectrum: {e}")
-        else:
-            print("No years found for directional spectrum")
 
 
     #~~~~~~~~~~~~~~ Plot environmental contour heatmap if requested ~~~~~~~~~~~~~~
